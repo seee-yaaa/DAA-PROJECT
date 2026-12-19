@@ -272,6 +272,10 @@ export function useGameActions() {
     [dispatch, isDemoMode, refreshAnalysisForGame, session.gameId]
   );
 
+  const fetchResults = useCallback(async (gameId) => {
+    return api.getResults(gameId);
+  }, []);
+
   return {
     checkHealth,
     restoreSession,
@@ -280,5 +284,6 @@ export function useGameActions() {
     advanceTurn,
     runAnalysis,
     toggleRoad,
+    fetchResults,
   };
 }
