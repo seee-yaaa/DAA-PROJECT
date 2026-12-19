@@ -5,8 +5,9 @@ engine/build/
 *.obj
 *.out
 
-# Node.js dependencies and logs
+# Node.js dependencies, build output, and logs
 backend/node_modules/
+backend/dist/
 npm-debug.log*
 .env
 
