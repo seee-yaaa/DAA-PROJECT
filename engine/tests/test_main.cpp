@@ -5,6 +5,7 @@
 #include "GameState.hpp"
 #include "Graph.hpp"
 #include "Greedy.hpp"
+#include "InsertionSort.hpp"
 #include "JsonAdapter.hpp"
 #include "MergeSort.hpp"
 
@@ -1705,6 +1706,167 @@ void testJsonAnalyzeRegressionStillWorks() {
     std::cout << "[PASS] JsonRoute Test 10: Existing analyze regression verified\n";
 }
 
+void assertDeliveryListsEquivalent(
+    const std::vector<DeliveryRequest>& a,
+    const std::vector<DeliveryRequest>& b
+) {
+    assert(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        assert(a[i].id == b[i].id);
+        assert(a[i].deadline == b[i].deadline);
+        assert(a[i].reward == b[i].reward);
+        assert(a[i].destinationNode == b[i].destinationNode);
+        assert(a[i].serviceTime == b[i].serviceTime);
+        assert(a[i].estimatedEnergy == b[i].estimatedEnergy);
+        assert(a[i].status == b[i].status);
+    }
+}
+
+void testInsertionSortEmptyInput() {
+    const std::vector<DeliveryRequest> input;
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted.empty());
+    assert(ins.comparisons == 0);
+    assert(ins.elementMoves == 0);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 1: Empty input\n";
+}
+
+void testInsertionSortSingleElement() {
+    const std::vector<DeliveryRequest> input = {makeReq(7, 3, 40, 15, 2, 5)};
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted.size() == 1);
+    assert(ins.comparisons == 0);
+    assert(ins.elementMoves == 0);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 2: Single element\n";
+}
+
+void testInsertionSortAlreadySorted() {
+    const std::vector<DeliveryRequest> input = {
+        makeReq(1, 1, 50, 10),
+        makeReq(2, 2, 40, 15),
+        makeReq(3, 3, 30, 20),
+        makeReq(4, 4, 20, 25),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.comparisons == 3);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 3: Already sorted input\n";
+}
+
+void testInsertionSortReverseSorted() {
+    const std::vector<DeliveryRequest> input = {
+        makeReq(4, 4, 20, 25),
+        makeReq(3, 3, 30, 20),
+        makeReq(2, 2, 40, 15),
+        makeReq(1, 1, 50, 10),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted[0].id == 1 && ins.sorted[3].id == 4);
+    assert(input[0].id == 4 && input[3].id == 1); // Input unchanged
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 4: Reverse-sorted input (non-mutating)\n";
+}
+
+void testInsertionSortRandomOrder() {
+    const std::vector<DeliveryRequest> input = {
+        makeReq(5, 6, 45, 28, 3, 7),
+        makeReq(1, 3, 35, 15, 2, 4),
+        makeReq(4, 7, 80, 36, 4, 9),
+        makeReq(2, 5, 55, 24, 1, 6),
+        makeReq(3, 4, 30, 18, 2, 5),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assertSortedInvariant(ins.sorted);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 5: Random input\n";
+}
+
+void testInsertionSortEqualDeadlinesAndRewards() {
+    const std::vector<DeliveryRequest> input = {
+        makeReq(10, 1, 30, 20),
+        makeReq(8, 2, 70, 20),
+        makeReq(5, 3, 70, 20),
+        makeReq(2, 4, 70, 15),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted[0].id == 2);
+    assert(ins.sorted[1].id == 5);
+    assert(ins.sorted[2].id == 8);
+    assert(ins.sorted[3].id == 10);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 6: Equal deadlines and rewards\n";
+}
+
+void testInsertionSortTieBreakById() {
+    const std::vector<DeliveryRequest> input = {
+        makeReq(30, 1, 50, 12),
+        makeReq(10, 2, 50, 12),
+        makeReq(20, 3, 50, 12),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted[0].id == 10);
+    assert(ins.sorted[1].id == 20);
+    assert(ins.sorted[2].id == 30);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 7: Tie-breaking by ID\n";
+}
+
+void testInsertionSortStability() {
+    // Identical comparison keys (deadline=15, reward=40, id=99), distinguished by destinationNode.
+    const std::vector<DeliveryRequest> input = {
+        makeReq(99, 1, 40, 15, 2, 3),
+        makeReq(1, 2, 10, 30, 2, 4),
+        makeReq(99, 4, 40, 15, 5, 6),
+        makeReq(2, 3, 90, 10, 1, 2),
+        makeReq(99, 7, 40, 15, 8, 9),
+    };
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assert(ins.sorted[1].destinationNode == 1);
+    assert(ins.sorted[2].destinationNode == 4);
+    assert(ins.sorted[3].destinationNode == 7);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    std::cout << "[PASS] InsertionSort Test 8: Stability preserved\n";
+}
+
+void testInsertionSortInputUnchanged() {
+    std::vector<DeliveryRequest> input = {
+        makeReq(3, 4, 25, 30, 2, 5),
+        makeReq(1, 2, 60, 10, 1, 3),
+        makeReq(2, 3, 40, 20, 3, 4),
+    };
+    input[2].status = DeliveryStatus::Accepted;
+    const std::vector<DeliveryRequest> snapshot = input;
+
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    assertDeliveryListsEquivalent(input, snapshot);
+    assert(ins.sorted[0].id == 1);
+    std::cout << "[PASS] InsertionSort Test 9: Input vector remains unchanged\n";
+}
+
+void testInsertionSortEquivalenceLargeBatch() {
+    std::vector<DeliveryRequest> input;
+    for (int i = 0; i < 150; ++i) {
+        DeliveryRequest r = makeReq(150 - i, i % 8, 10 + ((i * 23) % 90), 5 + ((i * 31) % 60), 1 + (i % 4), 2 + (i % 10));
+        if (i % 7 == 0) r.status = DeliveryStatus::Completed;
+        input.push_back(r);
+    }
+    const InsertionSortResult ins = insertionSortDeliveries(input);
+    const MergeSortResult mrg = sortDeliveries(input);
+    assertDeliveryListsEquivalent(ins.sorted, mrg.sorted);
+    assert(ins.comparisons > 0 && ins.elementMoves > 0);
+    std::cout << "[PASS] InsertionSort Test 10: Equivalence with MergeSort on 150 items\n";
+}
+
 } // namespace
 
 int main() {
@@ -1804,6 +1966,17 @@ int main() {
     testJsonRouteInvalidRoadData();
     testJsonAnalyzeRegressionStillWorks();
 
-    std::cout << "\nAll 89 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute) passed.\n";
+    testInsertionSortEmptyInput();
+    testInsertionSortSingleElement();
+    testInsertionSortAlreadySorted();
+    testInsertionSortReverseSorted();
+    testInsertionSortRandomOrder();
+    testInsertionSortEqualDeadlinesAndRewards();
+    testInsertionSortTieBreakById();
+    testInsertionSortStability();
+    testInsertionSortInputUnchanged();
+    testInsertionSortEquivalenceLargeBatch();
+
+    std::cout << "\nAll 99 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort) passed.\n";
     return 0;
 }
