@@ -11,8 +11,9 @@ The player operates a courier across the weighted road network of Chronopolis, m
 |---|---|---|
 | C++ Core Models, City Graph & Dijkstra (Policy A) | Implemented & Unit-Tested | 10 passing unit tests in `engine/tests/test_main.cpp` |
 | C++ Merge Sort (Divide & Conquer) | Implemented & Unit-Tested | 11 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Greedy Next-Delivery Recommendation | Implemented & Unit-Tested | 10 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ DP, Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
+| C++ Greedy Next-Delivery Recommendation | Implemented & Unit-Tested | 12 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ Dynamic Programming (2-Resource 0/1 Knapsack) | Implemented & Unit-Tested | 16 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
 | Node.js + Express + TypeScript + MySQL Backend | Implemented | REST API with MySQL persistence + in-memory fallback |
 | React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) |
 
@@ -56,9 +57,9 @@ DAA_Pro/
 
 ## Setup & Execution (Windows PowerShell)
 
-### 1. C++ Engine Unit Tests (Graph, Dijkstra, Merge Sort & Greedy)
+### 1. C++ Engine Unit Tests (Graph, Dijkstra, Merge Sort, Greedy & DP)
 ```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
 .\engine\tests\run_tests.exe
 ```
 
@@ -89,6 +90,20 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Gra
   - **Total Time:** $O((V + E) \log V + R)$
   - **Auxiliary Space:** $O(V + E)$
 - **Limitation:** Greedy makes a locally attractive single-step choice and does **not** guarantee a globally optimal shift schedule; a locally high-scoring delivery can consume time/battery needed for a better multi-delivery sequence.
+
+---
+
+## Algorithm Analysis: Dynamic Programming (`engine/src/DynamicProgramming.cpp`)
+
+- **Model:** 2-resource 0/1 Knapsack selecting a **candidate subset** of pending requests under integer capacities $T = \text{remainingTime}$ and $B = \text{remainingBattery}$, with fixed per-request costs $\text{time}_i = \text{travelTime}_i + \text{serviceTime}_i$ and $\text{energy}_i = \text{estimatedEnergy}_i$.
+- **State:** $DP[i][t][b]$ = maximum reward achievable using a subset of the first $i$ eligible requests within time $t \le T$ and battery $b \le B$.
+- **Recurrence:**
+  $$DP[i][t][b] = \max\bigl(DP[i-1][t][b],\; \text{reward}_i + DP[i-1][t - \text{time}_i][b - \text{energy}_i]\bigr)$$
+  (second branch only when $\text{time}_i \le t$ and $\text{energy}_i \le b$).
+- **Complexity (Pseudo-Polynomial):**
+  - **Time:** $O(R \cdot T \cdot B + (V + E)\log V)$ (single-source Dijkstra for fixed travel times + DP table evaluation)
+  - **Auxiliary Space:** $O(R \cdot T \cdot B)$ using a flattened 3D `long long` table (preventing reward overflow) for direct $O(R)$ subset reconstruction, with overflow-safe dimension checks before allocation (5,000,000-state cap).
+- **Modeling Limitation:** Treats each request's time and energy costs as fixed estimates and does not validate order-dependent inter-destination travel or sequence deadlines; Backtracking (Step 5D) validates executable sequences.
 
 ### 2. Backend (Node.js + Express + TypeScript + MySQL)
 ```powershell

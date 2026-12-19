@@ -1,5 +1,6 @@
 #include "DeliveryRequest.hpp"
 #include "Dijkstra.hpp"
+#include "DynamicProgramming.hpp"
 #include "GameState.hpp"
 #include "Graph.hpp"
 #include "Greedy.hpp"
@@ -7,6 +8,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -623,6 +625,348 @@ void testGreedyInvalidDestinationRequestsIgnored() {
     std::cout << "[PASS] Greedy Test 12: Invalid destination indices ignored\n";
 }
 
+void testDpEmptyDeliveryList() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 30, 0};
+    const std::vector<DeliveryRequest> requests;
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 0);
+    assert(res.selectedRequestIds.empty());
+    assert(res.eligibleCount == 0);
+    std::cout << "[PASS] DP Test 1: Empty delivery list\n";
+}
+
+void testDpSingleDelivery() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 10, 10, 0};
+    // Node 1: travelTime=4, service=2 => timeCost=6, energy=3. Fits in (10, 10).
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 1, 40, 20, 2, 3)};
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 40);
+    assert((res.selectedRequestIds == std::vector<int>{1}));
+    assert(res.totalEstimatedTime == 6);
+    assert(res.totalEstimatedEnergy == 3);
+    assert(res.statesEvaluated > 0);
+    std::cout << "[PASS] DP Test 2: Single delivery\n";
+}
+
+void testDpCompetingRewardsAndCosts() {
+    const Graph city = buildStarterCityGraph();
+    // Node 1: travelTime=4; with service=2 => timeCost=6
+    // Node 2: travelTime=5; with service=1 => timeCost=6
+    // Node 3: travelTime=8; with service=2 => timeCost=10
+    const CourierState courier{0, 0, 12, 20, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 35, 30, 2, 4),  // timeCost=6, energy=4, reward=35
+        makeReq(2, 2, 40, 30, 1, 4),  // timeCost=6, energy=4, reward=40
+        makeReq(3, 3, 65, 30, 2, 8),  // timeCost=10, energy=8, reward=65
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    // {1, 2} gives 35 + 40 = 75 (time 12, energy 8) > {3} (65).
+    assert(res.maximumReward == 75);
+    assert((res.selectedRequestIds == std::vector<int>{1, 2}));
+    assert(res.totalEstimatedTime == 12);
+    assert(res.totalEstimatedEnergy == 8);
+    std::cout << "[PASS] DP Test 3: Multiple competing deliveries\n";
+}
+
+void testDpTimeConstraintBinding() {
+    const Graph city = buildStarterCityGraph();
+    // Battery is ample (100), but time is tight (10).
+    const CourierState courier{0, 0, 10, 100, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 30, 30, 1, 2), // timeCost=4+1=5, reward=30
+        makeReq(2, 2, 35, 30, 0, 2), // timeCost=5+0=5, reward=35
+        makeReq(3, 3, 50, 30, 2, 2), // timeCost=8+2=10, reward=50
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 65); // {1, 2} fits in time=10
+    assert((res.selectedRequestIds == std::vector<int>{1, 2}));
+    assert(res.totalEstimatedTime == 10);
+    std::cout << "[PASS] DP Test 4: Time constraint binding\n";
+}
+
+void testDpBatteryConstraintBinding() {
+    const Graph city = buildStarterCityGraph();
+    // Time is ample (100), but battery is tight (10).
+    const CourierState courier{0, 0, 100, 10, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 45, 30, 1, 6), // energy=6, reward=45
+        makeReq(2, 2, 40, 30, 1, 5), // energy=5, reward=40
+        makeReq(3, 3, 35, 30, 1, 5), // energy=5, reward=35
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 75); // {2, 3} fits in energy=10
+    assert((res.selectedRequestIds == std::vector<int>{2, 3}));
+    assert(res.totalEstimatedEnergy == 10);
+    std::cout << "[PASS] DP Test 5: Battery constraint binding\n";
+}
+
+void testDpBothConstraintsSimultaneously() {
+    const Graph city = buildStarterCityGraph();
+    // Req 1: time=6, energy=2, reward=50 (high reward, low energy, high time)
+    // Req 2: time=2, energy=6, reward=50 (high reward, high energy, low time)
+    // Req 3: time=4, energy=4, reward=45 (balanced)
+    // Req 4: time=4, energy=4, reward=45 (balanced)
+    // With T=8, B=8: {1, 2} uses (8, 8) -> reward 100; {3, 4} uses (8, 8) -> reward 90.
+    // Now make Req 1 use energy=7 and Req 2 use time=7 so they can't pair:
+    Graph simple(2);
+    assert(simple.addRoad(0, 1, 0, 0));
+    const CourierState courier{0, 0, 8, 8, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 55, 30, 2, 7), // time=2, energy=7
+        makeReq(2, 1, 55, 30, 7, 2), // time=7, energy=2
+        makeReq(3, 1, 35, 30, 4, 4), // time=4, energy=4
+        makeReq(4, 1, 35, 30, 4, 4), // time=4, energy=4
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(simple, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 70); // {3, 4} is the only pair fitting both T=8 and B=8
+    assert((res.selectedRequestIds == std::vector<int>{3, 4}));
+    assert(res.totalEstimatedTime <= 8 && res.totalEstimatedEnergy <= 8);
+    std::cout << "[PASS] DP Test 6: Both time and battery constraints simultaneously\n";
+}
+
+void testDpZeroCostDelivery() {
+    Graph simple(2);
+    assert(simple.addRoad(0, 1, 0, 0));
+    const CourierState courier{0, 0, 0, 0, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 25, 10, 0, 0), // Zero-cost, positive reward -> selected
+        makeReq(2, 1, 0, 10, 0, 0),  // Zero-cost, zero reward -> excluded by tie policy
+        makeReq(3, 1, 50, 10, 1, 0), // Non-zero time -> exceeds T=0
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(simple, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 25);
+    assert((res.selectedRequestIds == std::vector<int>{1}));
+    std::cout << "[PASS] DP Test 7: Zero-cost delivery & zero-reward tie policy\n";
+}
+
+void testDpExceedsResourcesIgnored() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 5, 5, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 3, 200, 50, 2, 3), // timeCost=8+2=10 > T=5
+        makeReq(2, 1, 200, 50, 1, 9), // energy=9 > B=5
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.maximumReward == 0);
+    assert(res.selectedRequestIds.empty());
+    assert(res.eligibleCount == 0);
+    std::cout << "[PASS] DP Test 8: Individually infeasible deliveries skipped\n";
+}
+
+void testDpNonPendingIgnored() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+
+    DeliveryRequest done = makeReq(1, 1, 500, 30, 1, 1);
+    done.status = DeliveryStatus::Completed;
+    DeliveryRequest active = makeReq(2, 1, 400, 30, 1, 1);
+    active.status = DeliveryStatus::Accepted;
+    DeliveryRequest pend = makeReq(3, 1, 30, 30, 1, 2);
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, {done, active, pend});
+    assert(res.validInput);
+    assert(res.maximumReward == 30);
+    assert((res.selectedRequestIds == std::vector<int>{3}));
+    std::cout << "[PASS] DP Test 9: Non-pending deliveries ignored\n";
+}
+
+void testDpDuplicateIdsAndInvalidInputs() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+
+    // Duplicate IDs must be rejected safely.
+    const std::vector<DeliveryRequest> dupes = {
+        makeReq(5, 1, 20, 20, 1, 2),
+        makeReq(5, 2, 30, 20, 1, 2),
+    };
+    const DpSubsetResult dupeRes = selectCandidateSubset(city, courier, dupes);
+    assert(!dupeRes.validInput);
+    assert(dupeRes.selectedRequestIds.empty());
+
+    // Negative estimatedEnergy must be rejected safely.
+    const std::vector<DeliveryRequest> negEnergy = {makeReq(1, 1, 20, 20, 1, -3)};
+    const DpSubsetResult negRes = selectCandidateSubset(city, courier, negEnergy);
+    assert(!negRes.validInput);
+    std::cout << "[PASS] DP Test 10: Duplicate IDs and negative costs rejected\n";
+}
+
+void testDpDeterministicTieBreaking() {
+    Graph simple(2);
+    assert(simple.addRoad(0, 1, 2, 0));
+    const CourierState courier{0, 0, 6, 6, 0};
+    // Both {1} and {2} achieve reward 40. Sorting by ID ascending makes selection deterministic.
+    const std::vector<DeliveryRequest> orderA = {
+        makeReq(1, 1, 40, 20, 2, 3), // timeCost=4, energy=3
+        makeReq(2, 1, 40, 20, 2, 3), // timeCost=4, energy=3
+    };
+    const std::vector<DeliveryRequest> orderB = {orderA[1], orderA[0]};
+
+    const DpSubsetResult resA = selectCandidateSubset(simple, courier, orderA);
+    const DpSubsetResult resB = selectCandidateSubset(simple, courier, orderB);
+    assert(resA.validInput && resB.validInput);
+    assert(resA.maximumReward == 40 && resB.maximumReward == 40);
+    assert(resA.selectedRequestIds == resB.selectedRequestIds);
+    std::cout << "[PASS] DP Test 11: Deterministic tie-breaking\n";
+}
+
+void testDpBeatsGreedySuboptimalChoice() {
+    Graph simple(2);
+    assert(simple.addRoad(0, 1, 0, 0));
+    const CourierState courier{0, 0, 10, 10, 0};
+
+    // Req 1: time=6, energy=6, reward=60 -> highest Greedy ratio (60 / (6 + 3) = 6.67 * urgency)
+    // Req 2: time=5, energy=5, reward=45 -> ratio (45 / (5 + 2.5) = 6.00 * urgency)
+    // Req 3: time=5, energy=5, reward=45 -> ratio (45 / (5 + 2.5) = 6.00 * urgency)
+    // Greedy picks Req 1 (reward 60), leaving only (4, 4) which cannot fit Req 2 or Req 3.
+    // DP picks {2, 3} for total reward 90 > 60.
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 60, 20, 6, 6),
+        makeReq(2, 1, 45, 25, 5, 5),
+        makeReq(3, 1, 45, 25, 5, 5),
+    };
+
+    const GreedyRecommendation greedyRec = recommendNextDelivery(simple, courier, requests);
+    assert(greedyRec.hasRecommendation);
+    assert(greedyRec.recommendedRequestId == 1);
+
+    const DpSubsetResult dpRes = selectCandidateSubset(simple, courier, requests);
+    assert(dpRes.validInput);
+    assert(dpRes.maximumReward == 90);
+    assert((dpRes.selectedRequestIds == std::vector<int>{2, 3}));
+    std::cout << "[PASS] DP Test 12: DP (90) beats Greedy single-choice trap (60)\n";
+}
+
+void testDpStateLimitRejection() {
+    const Graph city = buildStarterCityGraph();
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 1, 50, 30, 1, 2)};
+
+    // (5001 * 5001) = 25,010,001 > 5,000,000 state limit -> must reject before allocation.
+    const CourierState largeBudget{0, 0, 5000, 5000, 0};
+    const DpSubsetResult res1 = selectCandidateSubset(city, largeBudget, requests);
+    assert(!res1.validInput);
+    assert(res1.selectedRequestIds.empty());
+
+    // Extreme INT_MAX capacities must also be rejected without dimension multiplication overflow.
+    const int intMax = std::numeric_limits<int>::max();
+    const CourierState hugeBudget{0, 0, intMax, intMax, 0};
+    const DpSubsetResult res2 = selectCandidateSubset(city, hugeBudget, requests);
+    assert(!res2.validInput);
+    assert(res2.selectedRequestIds.empty());
+    std::cout << "[PASS] DP Test 13: State-limit and huge-capacity rejection\n";
+}
+
+void testDpUnreachableDestinationIgnored() {
+    Graph city(4);
+    assert(city.addRoad(0, 1, 3, 2));
+    assert(city.addRoad(2, 3, 2, 1)); // Disconnected component
+
+    const CourierState courier{0, 0, 20, 20, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 3, 500, 50, 1, 1), // Unreachable, huge reward
+        makeReq(2, 1, 35, 20, 2, 4),  // Reachable: timeCost = 3 + 2 = 5, energy = 4
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(city, courier, requests);
+    assert(res.validInput);
+    assert(res.eligibleCount == 1);
+    assert(res.maximumReward == 35);
+    assert((res.selectedRequestIds == std::vector<int>{2}));
+    std::cout << "[PASS] DP Test 14: Unreachable destination ignored\n";
+}
+
+void testDpBruteForceCrossCheck() {
+    const Graph city = buildStarterCityGraph();
+    // Travel times from node 0: node 1 -> 4, node 2 -> 5, node 3 -> 8, node 4 -> 9, node 5 -> 13.
+    const int T = 18;
+    const int B = 15;
+    const CourierState courier{0, 0, T, B, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 35, 40, 2, 5), // timeCost = 4 + 2 = 6
+        makeReq(2, 2, 42, 40, 1, 4), // timeCost = 5 + 1 = 6
+        makeReq(3, 3, 55, 40, 1, 6), // timeCost = 8 + 1 = 9
+        makeReq(4, 4, 48, 40, 0, 5), // timeCost = 9 + 0 = 9
+        makeReq(5, 5, 70, 40, 1, 8), // timeCost = 13 + 1 = 14
+    };
+
+    const DijkstraResult dijkstra = runDijkstra(city, 0);
+    const std::size_t n = requests.size();
+    long long bruteBestReward = 0;
+
+    // Independent 2^n bitmask enumeration (no DP recurrence reused).
+    for (std::size_t mask = 0; mask < (static_cast<std::size_t>(1) << n); ++mask) {
+        long long totalReward = 0;
+        int totalTime = 0;
+        int totalEnergy = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (mask & (static_cast<std::size_t>(1) << i)) {
+                totalReward += requests[i].reward;
+                totalTime += dijkstra.dist[requests[i].destinationNode] + requests[i].serviceTime;
+                totalEnergy += requests[i].estimatedEnergy;
+            }
+        }
+        if (totalTime <= T && totalEnergy <= B && totalReward > bruteBestReward) {
+            bruteBestReward = totalReward;
+        }
+    }
+
+    const DpSubsetResult dpRes = selectCandidateSubset(city, courier, requests);
+    assert(dpRes.validInput);
+    assert(dpRes.maximumReward == bruteBestReward);
+    assert(dpRes.totalEstimatedTime <= T);
+    assert(dpRes.totalEstimatedEnergy <= B);
+
+    long long reconstructedReward = 0;
+    for (int id : dpRes.selectedRequestIds) {
+        for (const DeliveryRequest& r : requests) {
+            if (r.id == id) {
+                reconstructedReward += r.reward;
+            }
+        }
+    }
+    assert(reconstructedReward == dpRes.maximumReward);
+    std::cout << "[PASS] DP Test 15: Independent brute-force cross-check\n";
+}
+
+void testDpOverflowRegression() {
+    Graph simple(2);
+    assert(simple.addRoad(0, 1, 3, 1));
+    const int intMax = std::numeric_limits<int>::max();
+    const CourierState courier{0, 0, 10, 10, 0};
+
+    // Huge serviceTime near INT_MAX must be skipped without signed overflow UB,
+    // while two INT_MAX rewards must sum cleanly in long long (> INT_MAX).
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 50, 30, intMax, 1),     // travelTime (3) + INT_MAX would overflow int
+        makeReq(2, 1, intMax, 30, 1, 2),      // timeCost = 4, energy = 2
+        makeReq(3, 1, intMax, 30, 1, 2),      // timeCost = 4, energy = 2
+    };
+
+    const DpSubsetResult res = selectCandidateSubset(simple, courier, requests);
+    assert(res.validInput);
+    assert(res.eligibleCount == 2);
+    assert(res.maximumReward == 2LL * static_cast<long long>(intMax));
+    assert((res.selectedRequestIds == std::vector<int>{2, 3}));
+    std::cout << "[PASS] DP Test 16: Overflow regression (serviceTime & long long rewards)\n";
+}
+
 } // namespace
 
 int main() {
@@ -662,6 +1006,23 @@ int main() {
     testGreedyExactBoundaryFeasibility();
     testGreedyInvalidDestinationRequestsIgnored();
 
-    std::cout << "\nAll 33 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy) passed.\n";
+    testDpEmptyDeliveryList();
+    testDpSingleDelivery();
+    testDpCompetingRewardsAndCosts();
+    testDpTimeConstraintBinding();
+    testDpBatteryConstraintBinding();
+    testDpBothConstraintsSimultaneously();
+    testDpZeroCostDelivery();
+    testDpExceedsResourcesIgnored();
+    testDpNonPendingIgnored();
+    testDpDuplicateIdsAndInvalidInputs();
+    testDpDeterministicTieBreaking();
+    testDpBeatsGreedySuboptimalChoice();
+    testDpStateLimitRejection();
+    testDpUnreachableDestinationIgnored();
+    testDpBruteForceCrossCheck();
+    testDpOverflowRegression();
+
+    std::cout << "\nAll 49 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP) passed.\n";
     return 0;
 }
