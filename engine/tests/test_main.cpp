@@ -1,6 +1,7 @@
 #include "Backtracking.hpp"
 #include "DeliveryRequest.hpp"
 #include "Dijkstra.hpp"
+#include "DijkstraLinearScan.hpp"
 #include "DynamicProgramming.hpp"
 #include "ExhaustiveSubset.hpp"
 #include "GameState.hpp"
@@ -2377,6 +2378,235 @@ void testUnprunedBtCandidateLimitRejected() {
     std::cout << "[PASS] UnprunedBT Test 14: Candidate limit (>10) rejected\n";
 }
 
+void assertValidShortestRoute(
+    const Graph& graph,
+    int source,
+    int destination,
+    int expectedTravelTime,
+    const RouteResult& route
+) {
+    assert(route.reachable);
+    assert(route.totalTravelTime == expectedTravelTime);
+    assert(!route.path.empty());
+    assert(route.path.front() == source);
+    assert(route.path.back() == destination);
+
+    long long sumTime = 0;
+    long long sumEnergy = 0;
+    for (std::size_t k = 0; k + 1 < route.path.size(); ++k) {
+        const int u = route.path[k];
+        const int v = route.path[k + 1];
+        bool foundOpen = false;
+        for (const Edge& e : graph.getNeighbors(u)) {
+            if (e.to == v && e.open) {
+                sumTime += e.travelTime;
+                sumEnergy += e.energyCost;
+                foundOpen = true;
+                break;
+            }
+        }
+        assert(foundOpen);
+    }
+    assert(sumTime == route.totalTravelTime);
+    assert(sumEnergy == route.totalEnergy);
+}
+
+void assertDijkstraAndLinearMatch(const Graph& graph, int source) {
+    const DijkstraResult pq = runDijkstra(graph, source);
+    const DijkstraResult lin = runDijkstraLinearScan(graph, source);
+    assert(pq.validSource == lin.validSource);
+    if (!pq.validSource) {
+        return;
+    }
+    assert(pq.dist == lin.dist);
+
+    const int n = graph.vertexCount();
+    for (int dst = 0; dst < n; ++dst) {
+        const RouteResult pqRoute = findShortestRoute(graph, source, dst);
+        const RouteResult linRoute = findShortestRouteLinearScan(graph, source, dst);
+        assert(pqRoute.reachable == linRoute.reachable);
+        if (pq.dist[dst] == -1) {
+            assert(!pqRoute.reachable && !linRoute.reachable);
+        } else {
+            assertValidShortestRoute(graph, source, dst, pq.dist[dst], pqRoute);
+            assertValidShortestRoute(graph, source, dst, lin.dist[dst], linRoute);
+        }
+    }
+}
+
+void testLinearDijkstraZeroVertexAndInvalidSource() {
+    Graph empty(0);
+    assertDijkstraAndLinearMatch(empty, 0);
+    assert(!runDijkstraLinearScan(empty, 0).validSource);
+    assert(!findShortestRouteLinearScan(empty, 0, 0).reachable);
+
+    Graph g(3);
+    assert(!runDijkstraLinearScan(g, -1).validSource);
+    assert(!runDijkstraLinearScan(g, 3).validSource);
+    assert(!findShortestRouteLinearScan(g, 0, 3).reachable);
+    std::cout << "[PASS] LinearDijkstra Test 1: Zero-vertex and invalid source\n";
+}
+
+void testLinearDijkstraSingleVertex() {
+    Graph g(1);
+    assertDijkstraAndLinearMatch(g, 0);
+    const RouteResult r = findShortestRouteLinearScan(g, 0, 0);
+    assert(r.reachable && r.totalTravelTime == 0 && r.totalEnergy == 0);
+    assert((r.path == std::vector<int>{0}));
+    std::cout << "[PASS] LinearDijkstra Test 2: Single vertex\n";
+}
+
+void testLinearDijkstraSourceEqualsDest() {
+    const Graph city = buildStarterCityGraph();
+    assertDijkstraAndLinearMatch(city, 2);
+    const RouteResult r = findShortestRouteLinearScan(city, 2, 2);
+    assert(r.reachable && r.totalTravelTime == 0 && r.totalEnergy == 0);
+    assert((r.path == std::vector<int>{2}));
+    std::cout << "[PASS] LinearDijkstra Test 3: Source equals destination\n";
+}
+
+void testLinearDijkstraDirectRoute() {
+    Graph g(3);
+    assert(g.addRoad(0, 1, 5, 2));
+    assert(g.addRoad(1, 2, 10, 4));
+    assert(g.addRoad(0, 2, 7, 3));
+    assertDijkstraAndLinearMatch(g, 0);
+    const RouteResult r = findShortestRouteLinearScan(g, 0, 2);
+    assertValidShortestRoute(g, 0, 2, 7, r);
+    assert((r.path == std::vector<int>{0, 2}));
+    std::cout << "[PASS] LinearDijkstra Test 4: Direct shortest route\n";
+}
+
+void testLinearDijkstraMultiEdgeRoute() {
+    Graph g(4);
+    assert(g.addRoad(0, 1, 2, 1));
+    assert(g.addRoad(1, 2, 2, 1));
+    assert(g.addRoad(2, 3, 2, 1));
+    assert(g.addRoad(0, 3, 10, 1));
+    assertDijkstraAndLinearMatch(g, 0);
+    const RouteResult r = findShortestRouteLinearScan(g, 0, 3);
+    assertValidShortestRoute(g, 0, 3, 6, r);
+    assert((r.path == std::vector<int>{0, 1, 2, 3}));
+    std::cout << "[PASS] LinearDijkstra Test 5: Multi-edge shortest route\n";
+}
+
+void testLinearDijkstraDisconnectedGraph() {
+    Graph g(5);
+    assert(g.addRoad(0, 1, 3, 1));
+    assert(g.addRoad(1, 2, 4, 2));
+    assert(g.addRoad(3, 4, 2, 1)); // Separate component
+    assertDijkstraAndLinearMatch(g, 0);
+    assert(!findShortestRouteLinearScan(g, 0, 3).reachable);
+    assert(!findShortestRouteLinearScan(g, 0, 4).reachable);
+    std::cout << "[PASS] LinearDijkstra Test 6: Disconnected graph\n";
+}
+
+void testLinearDijkstraIsolatedVertices() {
+    Graph g(4);
+    assert(g.addRoad(0, 2, 5, 2));
+    // Vertices 1 and 3 are isolated.
+    assertDijkstraAndLinearMatch(g, 0);
+    assertDijkstraAndLinearMatch(g, 1);
+    assert(!findShortestRouteLinearScan(g, 0, 1).reachable);
+    assert(!findShortestRouteLinearScan(g, 1, 2).reachable);
+    std::cout << "[PASS] LinearDijkstra Test 7: Isolated vertices\n";
+}
+
+void testLinearDijkstraEqualCostAlternatives() {
+    Graph g(4);
+    // 0 -> 1 -> 3 (time 8, energy 4) and 0 -> 2 -> 3 (time 8, energy 10)
+    assert(g.addRoad(0, 2, 4, 5));
+    assert(g.addRoad(2, 3, 4, 5));
+    assert(g.addRoad(0, 1, 4, 2));
+    assert(g.addRoad(1, 3, 4, 2));
+    assertDijkstraAndLinearMatch(g, 0);
+    std::cout << "[PASS] LinearDijkstra Test 8: Equal-cost alternative paths\n";
+}
+
+void testLinearDijkstraZeroWeightEdges() {
+    Graph g(4);
+    assert(g.addRoad(0, 1, 0, 1));
+    assert(g.addRoad(1, 2, 0, 2));
+    assert(g.addRoad(2, 3, 3, 1));
+    assert(g.addRoad(0, 3, 5, 1));
+    assertDijkstraAndLinearMatch(g, 0);
+    const RouteResult r = findShortestRouteLinearScan(g, 0, 3);
+    assertValidShortestRoute(g, 0, 3, 3, r);
+    std::cout << "[PASS] LinearDijkstra Test 9: Zero-weight edges\n";
+}
+
+void testLinearDijkstraNegativeWeightsRejected() {
+    Graph g(3);
+    assert(!g.addRoad(0, 1, -1, 1));
+    assert(!g.addRoad(0, 1, 1, -1));
+    assert(g.addRoad(0, 1, 4, 2));
+    assertDijkstraAndLinearMatch(g, 0);
+    std::cout << "[PASS] LinearDijkstra Test 10: Negative edge weights rejected\n";
+}
+
+void testLinearDijkstraOverflowBoundary() {
+    Graph g(4);
+    const int intMax = std::numeric_limits<int>::max();
+    // 0 -> 1 -> 2 would exceed INT_MAX (intMax - 5 + 10); 0 -> 3 -> 2 is reachable (100 + 200 = 300).
+    assert(g.addRoad(0, 1, intMax - 5, 1));
+    assert(g.addRoad(1, 2, 10, 1));
+    assert(g.addRoad(0, 3, 100, 2));
+    assert(g.addRoad(3, 2, 200, 2));
+    assertDijkstraAndLinearMatch(g, 0);
+    const RouteResult r = findShortestRouteLinearScan(g, 0, 2);
+    assertValidShortestRoute(g, 0, 2, 300, r);
+    std::cout << "[PASS] LinearDijkstra Test 11: Large travel-time & overflow boundary\n";
+}
+
+void testLinearDijkstraBidirectionalRoads() {
+    Graph g(3);
+    assert(g.addRoad(0, 1, 4, 2));
+    assert(g.addRoad(1, 2, 5, 3));
+    assertDijkstraAndLinearMatch(g, 2);
+    const RouteResult r = findShortestRouteLinearScan(g, 2, 0);
+    assertValidShortestRoute(g, 2, 0, 9, r);
+    assert((r.path == std::vector<int>{2, 1, 0}));
+    std::cout << "[PASS] LinearDijkstra Test 12: Bidirectional road behavior\n";
+}
+
+void testLinearDijkstraClosedAndRestoredRoads() {
+    const Graph base = buildStarterCityGraph();
+    Graph g = base;
+    assert(g.blockRoad(0, 1));
+    assertDijkstraAndLinearMatch(g, 0);
+    assert(g.restoreRoad(0, 1));
+    assertDijkstraAndLinearMatch(g, 0);
+    std::cout << "[PASS] LinearDijkstra Test 13: Closed and restored roads\n";
+}
+
+void testLinearDijkstraDeterministicRandomSparseAndDense() {
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<int> timeDist(1, 25);
+    std::uniform_int_distribution<int> energyDist(1, 10);
+
+    // Sparse and dense random graphs.
+    const std::vector<std::pair<int, double>> configs = {
+        {20, 0.15},
+        {25, 0.75},
+    };
+    for (const auto& cfg : configs) {
+        const int n = cfg.first;
+        const double prob = cfg.second;
+        Graph g(n);
+        std::bernoulli_distribution edgePick(prob);
+        for (int u = 0; u < n; ++u) {
+            for (int v = u + 1; v < n; ++v) {
+                if (edgePick(rng)) {
+                    assert(g.addRoad(u, v, timeDist(rng), energyDist(rng)));
+                }
+            }
+        }
+        assertDijkstraAndLinearMatch(g, 0);
+        assertDijkstraAndLinearMatch(g, n / 2);
+    }
+    std::cout << "[PASS] LinearDijkstra Test 14: Deterministic random sparse & dense equivalence\n";
+}
+
 } // namespace
 
 int main() {
@@ -2519,6 +2749,21 @@ int main() {
     testUnprunedBtDeterministicRandomEquivalence();
     testUnprunedBtCandidateLimitRejected();
 
-    std::cout << "\nAll 129 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort + 16 ExhaustiveSubset + 14 UnprunedBacktracking) passed.\n";
+    testLinearDijkstraZeroVertexAndInvalidSource();
+    testLinearDijkstraSingleVertex();
+    testLinearDijkstraSourceEqualsDest();
+    testLinearDijkstraDirectRoute();
+    testLinearDijkstraMultiEdgeRoute();
+    testLinearDijkstraDisconnectedGraph();
+    testLinearDijkstraIsolatedVertices();
+    testLinearDijkstraEqualCostAlternatives();
+    testLinearDijkstraZeroWeightEdges();
+    testLinearDijkstraNegativeWeightsRejected();
+    testLinearDijkstraOverflowBoundary();
+    testLinearDijkstraBidirectionalRoads();
+    testLinearDijkstraClosedAndRestoredRoads();
+    testLinearDijkstraDeterministicRandomSparseAndDense();
+
+    std::cout << "\nAll 143 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort + 16 ExhaustiveSubset + 14 UnprunedBacktracking + 14 LinearDijkstra) passed.\n";
     return 0;
 }
