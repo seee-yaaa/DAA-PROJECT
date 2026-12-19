@@ -10,7 +10,8 @@ The player operates a courier across the weighted road network of Chronopolis, m
 | Component | Status | Notes |
 |---|---|---|
 | C++ Core Models, City Graph & Dijkstra (Policy A) | Implemented & Unit-Tested | 10 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Merge Sort, Greedy, DP, Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
+| C++ Merge Sort (Divide & Conquer) | Implemented & Unit-Tested | 11 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ Greedy, DP, Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
 | Node.js + Express + TypeScript + MySQL Backend | Implemented | REST API with MySQL persistence + in-memory fallback |
 | React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) |
 
@@ -54,11 +55,25 @@ DAA_Pro/
 
 ## Setup & Execution (Windows PowerShell)
 
-### 1. C++ Engine Unit Tests (Graph & Dijkstra)
+### 1. C++ Engine Unit Tests (Graph, Dijkstra & Merge Sort)
 ```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
 .\engine\tests\run_tests.exe
 ```
+
+---
+
+## Algorithm Analysis: Merge Sort (`engine/src/MergeSort.cpp`)
+
+- **Ordering Rule (`shouldComeBefore`):** Earliest `deadline` first → higher `reward` first → lower `id` first.
+- **Divide:** Split `[left..right]` at `mid = left + (right - left) / 2`.
+- **Conquer:** Recursively sort `[left..mid]` and `[mid + 1..right]` until subarray size $\le 1$.
+- **Combine:** Merge the two sorted halves using a pre-allocated scratch buffer.
+- **Recurrence Relation:** $T(n) = 2T(n/2) + \Theta(n)$ with $T(1) = \Theta(1)$.
+- **Time Complexity (Best / Average / Worst):** $\Theta(n \log n)$ in all cases (by Master Theorem, Case 2).
+- **Auxiliary Space Complexity:** $O(n)$ for the scratch buffer (plus $O(\log n)$ recursion call stack).
+- **Stability:** **Stable** — when two elements have equal keys (`!shouldComeBefore(right, left)`), the left-half element is chosen first, preserving original relative order.
+- **Benchmarking Note:** Theoretical complexity is documented above; empirical timing comparisons against Insertion Sort remain pending for the benchmarking stage.
 
 ### 2. Backend (Node.js + Express + TypeScript + MySQL)
 ```powershell
