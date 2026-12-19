@@ -13,7 +13,8 @@ The player operates a courier across the weighted road network of Chronopolis, m
 | C++ Merge Sort (Divide & Conquer) | Implemented & Unit-Tested | 11 passing unit tests in `engine/tests/test_main.cpp` |
 | C++ Greedy Next-Delivery Recommendation | Implemented & Unit-Tested | 12 passing unit tests in `engine/tests/test_main.cpp` |
 | C++ Dynamic Programming (2-Resource 0/1 Knapsack) | Implemented & Unit-Tested | 16 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
+| C++ Backtracking Sequence Search | Implemented & Unit-Tested | 20 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ JSON CLI Adapter (`clockwork_engine.exe`) | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
 | Node.js + Express + TypeScript + MySQL Backend | Implemented | REST API with MySQL persistence + in-memory fallback |
 | React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) |
 
@@ -57,9 +58,9 @@ DAA_Pro/
 
 ## Setup & Execution (Windows PowerShell)
 
-### 1. C++ Engine Unit Tests (Graph, Dijkstra, Merge Sort, Greedy & DP)
+### 1. C++ Engine Unit Tests (Graph, Dijkstra, Merge Sort, Greedy, DP & Backtracking)
 ```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/src/Backtracking.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
 .\engine\tests\run_tests.exe
 ```
 
@@ -104,6 +105,30 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Gra
   - **Time:** $O(R \cdot T \cdot B + (V + E)\log V)$ (single-source Dijkstra for fixed travel times + DP table evaluation)
   - **Auxiliary Space:** $O(R \cdot T \cdot B)$ using a flattened 3D `long long` table (preventing reward overflow) for direct $O(R)$ subset reconstruction, with overflow-safe dimension checks before allocation (5,000,000-state cap).
 - **Modeling Limitation:** Treats each request's time and energy costs as fixed estimates and does not validate order-dependent inter-destination travel or sequence deadlines; Backtracking (Step 5D) validates executable sequences.
+
+---
+
+## Algorithm Analysis: Backtracking Sequence Search (`engine/src/Backtracking.cpp`)
+
+- **Purpose:** Validates whether a bounded set of candidate deliveries (e.g., from `selectCandidateSubset`) can be executed in a route-dependent order. DP uses fixed single-source estimates and ignores inter-destination travel and individual deadlines; Backtracking bridges that gap without replacing DP's fixed-cost knapsack model.
+- **API & Result (`Backtracking.hpp`):**
+  - `searchFeasibleSequence(graph, courier, candidates, maxCandidates = 10)`
+  - `validateDpSubsetSequence(graph, courier, allRequests, dpResult, maxCandidates = 10)`
+  - Returns `BacktrackingResult` (`validInput`, `feasible`, `fullSetFeasible`, `bestSequence`, `bestReward`, `totalTimeUsed`, `totalEnergyUsed`, `recursiveCalls`, `prunedBranches`, `note`).
+- **Hard Candidate Limit:** Enforces `kHardMaxBacktrackCandidates = 10` even if a caller passes a larger `maxCandidates` value.
+- **Search State:** `(fromIdx, currentTime, remainingTime, remainingBattery, currentReward, remainingPossibleReward, visited, currentSeq)`.
+- **Feasibility, Battery & Deadline Rules:**
+  - Destination must be reachable over open roads (precomputed local Dijkstra leg cache per call; never reused across graph mutations).
+  - `stepTime = leg.travelTime + req.serviceTime <= remainingTime` (overflow-safe).
+  - **Deadline Policy (Inclusive):** `currentTime + stepTime <= req.deadline` (checked in `long long`; includes `serviceTime`).
+  - **Battery Policy:** Combined cost `leg.routeEnergy + req.estimatedEnergy <= remainingBattery` (checked in `long long`).
+- **Branch-and-Bound & Tie-Breaking:**
+  - Prunes only when `currentReward + remainingPossibleReward < bestReward` (strict `<` preserves equal-reward tie-breakers).
+  - Tie-breaking: higher `bestReward` $\rightarrow$ shorter `bestSequence` $\rightarrow$ lexicographically smaller request IDs. Zero-reward requests are not added over an empty sequence.
+- **Complexity:**
+  - **Precomputation:** At most $R + 1$ Dijkstra runs = $O(R \cdot (V + E)\log V)$.
+  - **Search:** $O\!\left(\sum_{k=0}^{R} \frac{R!}{(R - k)!}\right) = O(R!)$ worst-case partial sequences ($R \le 10$) with $O(1)$ cached leg lookups.
+  - **Space:** $O(R \cdot V + R^2)$ for local leg cache + $O(R)$ recursion stack.
 
 ### 2. Backend (Node.js + Express + TypeScript + MySQL)
 ```powershell

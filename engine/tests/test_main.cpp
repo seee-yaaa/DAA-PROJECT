@@ -1,3 +1,4 @@
+#include "Backtracking.hpp"
 #include "DeliveryRequest.hpp"
 #include "Dijkstra.hpp"
 #include "DynamicProgramming.hpp"
@@ -6,6 +7,7 @@
 #include "Greedy.hpp"
 #include "MergeSort.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -967,6 +969,409 @@ void testDpOverflowRegression() {
     std::cout << "[PASS] DP Test 16: Overflow regression (serviceTime & long long rewards)\n";
 }
 
+void testBtOneValidRequest() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 30, 0};
+    // 0 -> 1: travelTime=4, routeEnergy=3. With serviceTime=2, estimatedEnergy=5:
+    // totalTimeUsed = 6, totalEnergyUsed = 3 + 5 = 8.
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 40, 15, 2, 5)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(res.feasible);
+    assert(res.fullSetFeasible);
+    assert((res.bestSequence == std::vector<int>{1}));
+    assert(res.bestReward == 40);
+    assert(res.totalTimeUsed == 6);
+    assert(res.totalEnergyUsed == 8);
+    assert(res.recursiveCalls >= 2);
+    std::cout << "[PASS] Backtracking Test 1: One valid request\n";
+}
+
+void testBtTwoRequestsBothOrdersExplored() {
+    Graph city(3);
+    assert(city.addRoad(0, 1, 2, 1));
+    assert(city.addRoad(0, 2, 10, 2));
+    assert(city.addRoad(1, 2, 3, 1));
+
+    const CourierState courier{0, 0, 30, 30, 0};
+    // Order 1 -> 2: 0->1 (2) + service(1) + 1->2 (3) + service(1) = 7
+    // Order 2 -> 1: 0->2 (10) + service(1) + 2->1 (3) + service(1) = 15
+    // Both orders fit in deadlines (20, 20), so both are explored and 1 -> 2 completes full set.
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 1, 30, 20, 1, 1),
+        makeReq(2, 2, 50, 20, 1, 1),
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert(res.bestReward == 80);
+    assert(res.bestSequence.size() == 2);
+    assert(res.recursiveCalls >= 5); // root + 2 first choices + 2 second choices
+    std::cout << "[PASS] Backtracking Test 2: Two requests with both orders explored\n";
+}
+
+void testBtOnlyOneOrderingFeasible() {
+    Graph city(3);
+    assert(city.addRoad(0, 1, 4, 1));
+    assert(city.addRoad(0, 2, 5, 1));
+    assert(city.addRoad(1, 2, 2, 1));
+
+    const CourierState courier{0, 0, 30, 30, 0};
+    // Req 1 (node 1) has tight deadline 6; Req 2 (node 2) has deadline 20.
+    // 2 -> 1 takes 5+1 + 2+1 = 9 > 6 (fails).
+    // 1 -> 2 takes 4+1 = 5 <= 6, then + 2+1 = 8 <= 20 (succeeds).
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 1, 40, 6, 1, 1),
+        makeReq(2, 2, 50, 20, 1, 1),
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert((res.bestSequence == std::vector<int>{1, 2}));
+    assert(res.bestReward == 90);
+    std::cout << "[PASS] Backtracking Test 3: Only one ordering feasible\n";
+}
+
+void testBtDeadlineViolation() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 5, 30, 30, 0};
+    // 0 -> 1 takes 4, service 2 => completion = 5 + 6 = 11 > deadline 10.
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 50, 10, 2, 2)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(!res.feasible);
+    assert(!res.fullSetFeasible);
+    assert(res.bestSequence.empty());
+    assert(res.bestReward == 0);
+    std::cout << "[PASS] Backtracking Test 4: Deadline violation\n";
+}
+
+void testBtBatteryViolation() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 4, 0};
+    // 0 -> 1 routeEnergy=3, estimatedEnergy=2 => combined=5 > remainingBattery=4.
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 50, 20, 1, 2)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(!res.feasible);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 5: Battery violation\n";
+}
+
+void testBtDisconnectedDestination() {
+    Graph city(4);
+    assert(city.addRoad(0, 1, 3, 1));
+    assert(city.addRoad(2, 3, 2, 1)); // Disconnected component
+
+    const CourierState courier{0, 0, 30, 30, 0};
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 3, 200, 30, 1, 1), // Disconnected
+        makeReq(2, 1, 45, 30, 1, 1),  // Reachable
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(res.feasible);
+    assert(!res.fullSetFeasible);
+    assert((res.bestSequence == std::vector<int>{2}));
+    assert(res.bestReward == 45);
+    std::cout << "[PASS] Backtracking Test 6: Disconnected destination\n";
+}
+
+void testBtEmptyCandidateSet() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 30, 0};
+    const std::vector<DeliveryRequest> empty;
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, empty);
+    assert(res.validInput);
+    assert(res.feasible);
+    assert(res.fullSetFeasible);
+    assert(res.bestSequence.empty());
+    assert(res.bestReward == 0);
+    std::cout << "[PASS] Backtracking Test 7: Empty candidate set\n";
+}
+
+void testBtBestFeasiblePartialSequence() {
+    Graph city(4);
+    assert(city.addRoad(0, 1, 4, 1));
+    assert(city.addRoad(1, 2, 4, 1));
+    assert(city.addRoad(2, 3, 4, 1));
+    assert(city.addRoad(0, 2, 6, 1));
+    assert(city.addRoad(0, 3, 6, 1));
+
+    const CourierState courier{0, 0, 12, 30, 0};
+    // Total remaining time is 12: cannot visit all 3 (4+1 + 4+1 + 4+1 = 15),
+    // so best feasible partial sequence picks 2 requests (e.g. 1 -> 2, reward 95).
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 1, 45, 20, 1, 1),
+        makeReq(2, 2, 50, 20, 1, 1),
+        makeReq(3, 3, 20, 20, 1, 1),
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(res.feasible);
+    assert(!res.fullSetFeasible);
+    assert((res.bestSequence == std::vector<int>{1, 2}));
+    assert(res.bestReward == 95);
+    assert(res.totalTimeUsed <= 12);
+    std::cout << "[PASS] Backtracking Test 8: Best feasible partial sequence\n";
+}
+
+void testBtExactDeadlineEquality() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 4, 20, 20, 0};
+    // 0 -> 1 travelTime=4, serviceTime=2 => completionTime = 4 + 6 = 10 == deadline 10.
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 60, 10, 2, 2)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert((res.bestSequence == std::vector<int>{1}));
+    assert(res.bestReward == 60);
+    std::cout << "[PASS] Backtracking Test 9: Exact deadline equality\n";
+}
+
+void testBtServiceTimeDeadlineViolation() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+    // 0 -> 1 travelTime=4 (<= deadline 5), but serviceTime=2 => completion=6 > deadline 5.
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 60, 5, 2, 2)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(!res.feasible);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 10: Service-time deadline violation\n";
+}
+
+void testBtDuplicateIdsAndInvalidInput() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+
+    const std::vector<DeliveryRequest> dupes = {
+        makeReq(1, 1, 20, 20, 1, 1),
+        makeReq(1, 2, 30, 20, 1, 1),
+    };
+    assert(!searchFeasibleSequence(city, courier, dupes).validInput);
+
+    DeliveryRequest nonPending = makeReq(2, 1, 20, 20, 1, 1);
+    nonPending.status = DeliveryStatus::Completed;
+    assert(!searchFeasibleSequence(city, courier, {nonPending}).validInput);
+
+    assert(!searchFeasibleSequence(city, courier, {makeReq(3, -1, 20, 20, 1, 1)}).validInput);
+    assert(!searchFeasibleSequence(city, CourierState{99, 0, 20, 20, 0}, {}).validInput);
+    std::cout << "[PASS] Backtracking Test 11: Duplicate IDs and invalid input rejected\n";
+}
+
+void testBtCandidateCountLimit() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 100, 100, 0};
+    std::vector<DeliveryRequest> eleven;
+    for (int i = 1; i <= 11; ++i) {
+        eleven.push_back(makeReq(i, 1, 10, 100, 1, 1));
+    }
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, eleven);
+    assert(!res.validInput);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 12: Candidate-count limit (default 10)\n";
+}
+
+void testBtSafeBranchAndBoundPruning() {
+    Graph city(4);
+    assert(city.addRoad(0, 1, 1, 1));
+    assert(city.addRoad(1, 2, 1, 1));
+    assert(city.addRoad(0, 3, 5, 1));
+    assert(city.addRoad(2, 3, 5, 1));
+
+    const CourierState courier{0, 0, 10, 30, 0};
+    // 1 -> 2 is fast (2 + 2 = 4) with reward 190.
+    // Req 3 (node 3) takes 5 + 1 = 6 from node 0 (misses deadline 5) and 6 from node 2 (4+6=10, misses deadline 5),
+    // causing feasibility pruning; starting at 2 still triggers pruning on 3.
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 1, 150, 10, 1, 1),
+        makeReq(2, 2, 40, 10, 1, 1),
+        makeReq(3, 3, 20, 5, 1, 1),
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput && res.feasible);
+    assert(res.bestReward == 190);
+    assert((res.bestSequence == std::vector<int>{1, 2}));
+    assert(res.prunedBranches > 0);
+    std::cout << "[PASS] Backtracking Test 13: Safe branch-and-bound pruning\n";
+}
+
+void testBtBruteForceCrossCheck() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 2, 20, 20, 0};
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(1, 1, 35, 12, 2, 2),
+        makeReq(2, 2, 40, 18, 1, 2),
+        makeReq(3, 3, 55, 22, 2, 3),
+        makeReq(4, 4, 45, 24, 1, 2),
+    };
+
+    // Independent oracle: enumerate all non-empty subsets (1..15) and all permutations.
+    long long oracleBestReward = 0;
+    const std::size_t n = candidates.size();
+    for (std::size_t mask = 1; mask < (static_cast<std::size_t>(1) << n); ++mask) {
+        std::vector<std::size_t> indices;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (mask & (static_cast<std::size_t>(1) << i)) {
+                indices.push_back(i);
+            }
+        }
+        std::sort(indices.begin(), indices.end());
+        do {
+            int curNode = courier.currentNode;
+            long long curTime = courier.currentTime;
+            int remTime = courier.remainingTime;
+            int remBat = courier.remainingBattery;
+            long long rew = 0;
+            bool ok = true;
+
+            for (std::size_t idx : indices) {
+                const DeliveryRequest& r = candidates[idx];
+                const RouteResult leg = findShortestRoute(city, curNode, r.destinationNode);
+                if (!leg.reachable) {
+                    ok = false;
+                    break;
+                }
+                const int stepTime = leg.totalTravelTime + r.serviceTime;
+                const long long combEnergy =
+                    static_cast<long long>(leg.totalEnergy) + static_cast<long long>(r.estimatedEnergy);
+                if (stepTime > remTime || combEnergy > remBat || curTime + stepTime > r.deadline) {
+                    ok = false;
+                    break;
+                }
+                curNode = r.destinationNode;
+                curTime += stepTime;
+                remTime -= stepTime;
+                remBat -= static_cast<int>(combEnergy);
+                rew += r.reward;
+            }
+            if (ok && rew > oracleBestReward) {
+                oracleBestReward = rew;
+            }
+        } while (std::next_permutation(indices.begin(), indices.end()));
+    }
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(res.bestReward == oracleBestReward);
+    std::cout << "[PASS] Backtracking Test 14: Independent brute-force cross-check\n";
+}
+
+void testBtCombinedRouteAndEstimatedEnergyExceedsBattery() {
+    const Graph city = buildStarterCityGraph();
+    // 0 -> 1 has routeEnergy = 3. With estimatedEnergy = 4, combined = 7.
+    // Courier has remainingBattery = 6: routeEnergy alone (3 <= 6) would pass,
+    // but combined (7 > 6) must be rejected!
+    const CourierState courier{0, 0, 30, 6, 0};
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 50, 20, 1, 4)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(!res.feasible);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 15: Combined route + estimated energy rule\n";
+}
+
+void testBtValidateDpSubsetHelper() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 30, 0};
+    const std::vector<DeliveryRequest> allRequests = {
+        makeReq(1, 1, 35, 15, 2, 2),
+        makeReq(2, 2, 40, 20, 1, 2),
+        makeReq(3, 5, 90, 25, 3, 5), // Longer travel
+    };
+
+    const DpSubsetResult dpRes = selectCandidateSubset(city, courier, allRequests);
+    assert(dpRes.validInput && !dpRes.selectedRequestIds.empty());
+
+    const BacktrackingResult btRes =
+        validateDpSubsetSequence(city, courier, allRequests, dpRes);
+    assert(btRes.validInput && btRes.feasible);
+    for (int id : btRes.bestSequence) {
+        assert(std::find(dpRes.selectedRequestIds.begin(), dpRes.selectedRequestIds.end(), id) !=
+               dpRes.selectedRequestIds.end());
+    }
+    std::cout << "[PASS] Backtracking Test 16: DP helper validates DP-selected IDs\n";
+}
+
+void testBtValidateDpRejectsMissingId() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 30, 0};
+    const std::vector<DeliveryRequest> allRequests = {makeReq(1, 1, 35, 15, 2, 2)};
+
+    DpSubsetResult tamperedDp;
+    tamperedDp.validInput = true;
+    tamperedDp.selectedRequestIds = {1, 999}; // 999 does not exist in allRequests
+
+    const BacktrackingResult res =
+        validateDpSubsetSequence(city, courier, allRequests, tamperedDp);
+    assert(!res.validInput);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 17: DP helper rejects missing selected ID\n";
+}
+
+void testBtEqualRewardDeterministicTieBreak() {
+    Graph city(3);
+    assert(city.addRoad(0, 1, 2, 1));
+    assert(city.addRoad(0, 2, 2, 1));
+    assert(city.addRoad(1, 2, 2, 1));
+
+    const CourierState courier{0, 0, 6, 30, 0};
+    // Req 5 (node 1, service 4 => time 6, reward 60) vs Req 10 -> Req 20 (time 3 + 3 = 6, reward 60).
+    // Req 5 cannot pair with 10 or 20 within remainingTime = 6.
+    // Shorter sequence ({5}, length 1) must win over length-2 ({10, 20}) for equal reward 60.
+    const std::vector<DeliveryRequest> candidates = {
+        makeReq(20, 2, 30, 30, 1, 1),
+        makeReq(10, 1, 30, 30, 1, 1),
+        makeReq(5, 1, 60, 30, 4, 1),
+    };
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput && res.feasible);
+    assert(res.bestReward == 60);
+    assert((res.bestSequence == std::vector<int>{5}));
+    std::cout << "[PASS] Backtracking Test 18: Equal-reward shorter-sequence tie-break\n";
+}
+
+void testBtZeroRewardCandidatePolicy() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 30, 0};
+    // Zero-reward candidate does not improve over empty sequence (shorter sequence preferred).
+    const std::vector<DeliveryRequest> candidates = {makeReq(1, 1, 0, 20, 1, 1)};
+
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, candidates);
+    assert(res.validInput);
+    assert(!res.feasible);
+    assert(res.bestSequence.empty());
+    assert(res.bestReward == 0);
+    std::cout << "[PASS] Backtracking Test 19: Zero-reward candidate policy\n";
+}
+
+void testBtHardCandidateLimitCannotBeBypassed() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 100, 100, 0};
+    std::vector<DeliveryRequest> eleven;
+    for (int i = 1; i <= 11; ++i) {
+        eleven.push_back(makeReq(i, 1, 10, 100, 1, 1));
+    }
+
+    // Passing maxCandidates = 25 must still be capped at hard max 10 and rejected.
+    const BacktrackingResult res = searchFeasibleSequence(city, courier, eleven, 25);
+    assert(!res.validInput);
+    assert(res.bestSequence.empty());
+    std::cout << "[PASS] Backtracking Test 20: Hard candidate limit (10) cannot be bypassed\n";
+}
+
 } // namespace
 
 int main() {
@@ -1023,6 +1428,27 @@ int main() {
     testDpBruteForceCrossCheck();
     testDpOverflowRegression();
 
-    std::cout << "\nAll 49 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP) passed.\n";
+    testBtOneValidRequest();
+    testBtTwoRequestsBothOrdersExplored();
+    testBtOnlyOneOrderingFeasible();
+    testBtDeadlineViolation();
+    testBtBatteryViolation();
+    testBtDisconnectedDestination();
+    testBtEmptyCandidateSet();
+    testBtBestFeasiblePartialSequence();
+    testBtExactDeadlineEquality();
+    testBtServiceTimeDeadlineViolation();
+    testBtDuplicateIdsAndInvalidInput();
+    testBtCandidateCountLimit();
+    testBtSafeBranchAndBoundPruning();
+    testBtBruteForceCrossCheck();
+    testBtCombinedRouteAndEstimatedEnergyExceedsBattery();
+    testBtValidateDpSubsetHelper();
+    testBtValidateDpRejectsMissingId();
+    testBtEqualRewardDeterministicTieBreak();
+    testBtZeroRewardCandidatePolicy();
+    testBtHardCandidateLimitCannotBeBypassed();
+
+    std::cout << "\nAll 69 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking) passed.\n";
     return 0;
 }
