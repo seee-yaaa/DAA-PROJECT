@@ -9,6 +9,7 @@
 #include "InsertionSort.hpp"
 #include "JsonAdapter.hpp"
 #include "MergeSort.hpp"
+#include "UnprunedBacktracking.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -2141,6 +2142,241 @@ void testDpVsExhaustiveDeterministicRandom() {
     std::cout << "[PASS] ExhaustiveSubset Test 16: Deterministic randomized equivalence\n";
 }
 
+BacktrackingResult assertPrunedAndUnprunedMatch(
+    const Graph& graph,
+    const CourierState& courier,
+    const std::vector<DeliveryRequest>& candidates
+) {
+    const BacktrackingResult pruned = searchFeasibleSequence(graph, courier, candidates);
+    const BacktrackingResult unpruned = searchFeasibleSequenceUnpruned(graph, courier, candidates);
+    assert(pruned.validInput == unpruned.validInput);
+    assert(pruned.feasible == unpruned.feasible);
+    assert(pruned.fullSetFeasible == unpruned.fullSetFeasible);
+    assert(pruned.bestReward == unpruned.bestReward);
+    assert(pruned.bestSequence == unpruned.bestSequence);
+    assert(pruned.totalTimeUsed == unpruned.totalTimeUsed);
+    assert(pruned.totalEnergyUsed == unpruned.totalEnergyUsed);
+    assert(unpruned.prunedBranches == 0);
+    if (unpruned.validInput && !candidates.empty()) {
+        assert(unpruned.recursiveCalls >= 1);
+    }
+    return pruned;
+}
+
+void testUnprunedBtEmptyInput() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, {});
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert(res.bestSequence.empty() && res.bestReward == 0);
+    std::cout << "[PASS] UnprunedBT Test 1: Empty input\n";
+}
+
+void testUnprunedBtSingleCandidate() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 15, 15, 0};
+    const std::vector<DeliveryRequest> cands = {makeReq(4, 1, 50, 10, 2, 3)};
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert(res.bestReward == 50 && (res.bestSequence == std::vector<int>{4}));
+    std::cout << "[PASS] UnprunedBT Test 2: Single candidate\n";
+}
+
+void testUnprunedBtNoFeasibleSequence() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 3, 2, 0}; // Too tight for any delivery
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 50, 20, 2, 3),
+        makeReq(2, 2, 60, 25, 2, 4),
+        makeReq(3, 3, 70, 30, 2, 5),
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && !res.feasible && !res.fullSetFeasible);
+    assert(res.bestSequence.empty() && res.bestReward == 0);
+    std::cout << "[PASS] UnprunedBT Test 3: No feasible sequence\n";
+}
+
+void testUnprunedBtAllFeasible() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 40, 40, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 20, 40, 1, 2),
+        makeReq(2, 2, 30, 40, 1, 2),
+        makeReq(3, 3, 40, 40, 1, 2),
+        makeReq(4, 4, 50, 40, 1, 2),
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && res.feasible && res.fullSetFeasible);
+    assert(res.bestReward == 140 && res.bestSequence.size() == 4);
+    std::cout << "[PASS] UnprunedBT Test 4: All candidates feasible\n";
+}
+
+void testUnprunedBtDeadlineBoundaryAndViolation() {
+    const Graph city = buildStarterCityGraph();
+    // 0->1 is 4, service=2 -> completion=6 (inclusive deadline=6 passes; deadline=5 fails)
+    const CourierState courier{0, 0, 20, 20, 0};
+    const std::vector<DeliveryRequest> boundary = {makeReq(1, 1, 40, 6, 2, 2)};
+    const std::vector<DeliveryRequest> violated = {makeReq(2, 1, 40, 5, 2, 2)};
+    const BacktrackingResult r1 = assertPrunedAndUnprunedMatch(city, courier, boundary);
+    const BacktrackingResult r2 = assertPrunedAndUnprunedMatch(city, courier, violated);
+    assert(r1.feasible && r1.bestReward == 40);
+    assert(!r2.feasible && r2.bestReward == 0);
+    std::cout << "[PASS] UnprunedBT Test 5: Deadline boundary and violation\n";
+}
+
+void testUnprunedBtInsufficientShiftTime() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 5, 30, 0}; // 0->1 takes 4 + 2 service = 6 > 5
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 45, 50, 2, 2),
+        makeReq(2, 2, 55, 50, 1, 2), // 0->2 takes 5 + 1 = 6 > 5
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && !res.feasible);
+    std::cout << "[PASS] UnprunedBT Test 6: Insufficient shift time\n";
+}
+
+void testUnprunedBtInsufficientBattery() {
+    const Graph city = buildStarterCityGraph();
+    // 0->1 routeEnergy=2; +3 estimated = 5; battery=4 -> infeasible
+    const CourierState courier{0, 0, 30, 4, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 40, 30, 1, 3),
+        makeReq(2, 2, 50, 30, 1, 4),
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && !res.feasible);
+    std::cout << "[PASS] UnprunedBT Test 7: Insufficient battery\n";
+}
+
+void testUnprunedBtUnreachableRoutes() {
+    Graph g(4);
+    assert(g.addRoad(0, 1, 3, 1));
+    const CourierState courier{0, 0, 30, 30, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 2, 100, 30, 1, 1),
+        makeReq(2, 3, 90, 30, 1, 1),
+        makeReq(3, 1, 25, 30, 1, 1),
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(g, courier, cands);
+    assert(res.validInput && res.feasible && !res.fullSetFeasible);
+    assert(res.bestReward == 25 && (res.bestSequence == std::vector<int>{3}));
+    std::cout << "[PASS] UnprunedBT Test 8: Unreachable routes\n";
+}
+
+void testUnprunedBtEqualRewardTieBreak() {
+    const Graph city = buildStarterCityGraph();
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(3, 1, 50, 30, 6, 1), // 0->1 (4) + 6 = 10 -> max 1 item of {1,3}
+        makeReq(1, 1, 50, 30, 6, 1),
+        makeReq(2, 2, 25, 30, 1, 1), // {2,4} takes 7 <= 10 for reward 50, length 2
+        makeReq(4, 2, 25, 30, 1, 1),
+    };
+    const CourierState tight{0, 0, 10, 10, 0};
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, tight, cands);
+    assert(res.validInput && res.feasible);
+    assert(res.bestReward == 50 && (res.bestSequence == std::vector<int>{1}));
+    std::cout << "[PASS] UnprunedBT Test 9: Equal-reward tie-breaking\n";
+}
+
+void testUnprunedBtZeroRewardCandidates() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 30, 30, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 0, 30, 1, 1),
+        makeReq(2, 2, 30, 30, 1, 1),
+        makeReq(3, 3, 0, 30, 1, 1),
+    };
+    const BacktrackingResult res = assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(res.validInput && res.feasible && !res.fullSetFeasible);
+    assert(res.bestReward == 30 && (res.bestSequence == std::vector<int>{2}));
+    std::cout << "[PASS] UnprunedBT Test 10: Zero-reward candidates\n";
+}
+
+void testUnprunedBtHeavyPruningWorkload() {
+    const Graph city = buildStarterCityGraph();
+    // Tight deadlines and low battery cause pruned search to cut most branches early.
+    const CourierState courier{0, 0, 12, 8, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 60, 8, 1, 2),
+        makeReq(2, 2, 20, 9, 1, 2),
+        makeReq(3, 3, 15, 10, 1, 3),
+        makeReq(4, 4, 10, 11, 1, 3),
+        makeReq(5, 5, 10, 12, 1, 3),
+        makeReq(6, 1, 5, 7, 1, 2),
+    };
+    const BacktrackingResult pruned = searchFeasibleSequence(city, courier, cands);
+    const BacktrackingResult unpruned = searchFeasibleSequenceUnpruned(city, courier, cands);
+    assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(pruned.prunedBranches > 0);
+    assert(unpruned.prunedBranches == 0);
+    assert(pruned.recursiveCalls < unpruned.recursiveCalls);
+    std::cout << "[PASS] UnprunedBT Test 11: Heavy-pruning workload (pruned="
+              << pruned.recursiveCalls << " < unpruned=" << unpruned.recursiveCalls << ")\n";
+}
+
+void testUnprunedBtLowPruningWorkload() {
+    const Graph city = buildStarterCityGraph();
+    // Loose budgets + all zero-reward items: no transition is pruned and B&B never triggers
+    // (bestReward == 0, currentReward + remainingPossibleReward == 0 is never < 0).
+    const CourierState courier{0, 0, 100, 100, 0};
+    const std::vector<DeliveryRequest> cands = {
+        makeReq(1, 1, 0, 100, 1, 1),
+        makeReq(2, 2, 0, 100, 1, 1),
+        makeReq(3, 3, 0, 100, 1, 1),
+        makeReq(4, 4, 0, 100, 1, 1),
+    };
+    const BacktrackingResult pruned = searchFeasibleSequence(city, courier, cands);
+    const BacktrackingResult unpruned = searchFeasibleSequenceUnpruned(city, courier, cands);
+    assertPrunedAndUnprunedMatch(city, courier, cands);
+    assert(pruned.prunedBranches == 0);
+    assert(unpruned.prunedBranches == 0);
+    assert(pruned.recursiveCalls == unpruned.recursiveCalls);
+    std::cout << "[PASS] UnprunedBT Test 12: Low/no-pruning workload (calls equal="
+              << pruned.recursiveCalls << ")\n";
+}
+
+void testUnprunedBtDeterministicRandomEquivalence() {
+    const Graph city = buildStarterCityGraph();
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<int> destDist(0, 5);
+    std::uniform_int_distribution<int> rewardDist(5, 90);
+    std::uniform_int_distribution<int> deadlineDist(12, 45);
+    std::uniform_int_distribution<int> svcDist(1, 3);
+    std::uniform_int_distribution<int> energyDist(1, 6);
+
+    for (int trial = 0; trial < 5; ++trial) {
+        std::vector<DeliveryRequest> cands;
+        for (int i = 1; i <= 6; ++i) {
+            cands.push_back(makeReq(
+                i * 2 + trial,
+                destDist(rng),
+                rewardDist(rng),
+                deadlineDist(rng),
+                svcDist(rng),
+                energyDist(rng)
+            ));
+        }
+        const CourierState courier{0, 0, 22 + trial * 3, 18 + trial * 2, 0};
+        assertPrunedAndUnprunedMatch(city, courier, cands);
+    }
+    std::cout << "[PASS] UnprunedBT Test 13: Deterministic randomized equivalence (seed=42)\n";
+}
+
+void testUnprunedBtCandidateLimitRejected() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 100, 100, 0};
+    std::vector<DeliveryRequest> cands;
+    for (int i = 1; i <= 11; ++i) {
+        cands.push_back(makeReq(i, 1, 10, 100, 1, 1));
+    }
+    const BacktrackingResult pruned = searchFeasibleSequence(city, courier, cands, 20);
+    const BacktrackingResult unpruned = searchFeasibleSequenceUnpruned(city, courier, cands, 20);
+    assert(!pruned.validInput && !unpruned.validInput);
+    assert(unpruned.prunedBranches == 0);
+    std::cout << "[PASS] UnprunedBT Test 14: Candidate limit (>10) rejected\n";
+}
+
 } // namespace
 
 int main() {
@@ -2268,6 +2504,21 @@ int main() {
     testDpVsExhaustiveTieHeavyDataset();
     testDpVsExhaustiveDeterministicRandom();
 
-    std::cout << "\nAll 115 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort + 16 ExhaustiveSubset) passed.\n";
+    testUnprunedBtEmptyInput();
+    testUnprunedBtSingleCandidate();
+    testUnprunedBtNoFeasibleSequence();
+    testUnprunedBtAllFeasible();
+    testUnprunedBtDeadlineBoundaryAndViolation();
+    testUnprunedBtInsufficientShiftTime();
+    testUnprunedBtInsufficientBattery();
+    testUnprunedBtUnreachableRoutes();
+    testUnprunedBtEqualRewardTieBreak();
+    testUnprunedBtZeroRewardCandidates();
+    testUnprunedBtHeavyPruningWorkload();
+    testUnprunedBtLowPruningWorkload();
+    testUnprunedBtDeterministicRandomEquivalence();
+    testUnprunedBtCandidateLimitRejected();
+
+    std::cout << "\nAll 129 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort + 16 ExhaustiveSubset + 14 UnprunedBacktracking) passed.\n";
     return 0;
 }
