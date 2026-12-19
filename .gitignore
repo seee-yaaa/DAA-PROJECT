@@ -1,0 +1,16 @@
+# C++ build artifacts
+engine/build/
+*.exe
+*.o
+*.obj
+*.out
+
+# Node.js dependencies and logs
+backend/node_modules/
+npm-debug.log*
+.env
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
