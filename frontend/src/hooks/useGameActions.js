@@ -3,7 +3,9 @@ import { useDispatch, useSelector } from 'react-redux';
 import { api } from '../services/api';
 import {
   incrementShiftNumber,
+  resetToDemo,
   setAnalysisState,
+  setBaselineAnalysis,
   setError,
   setGameSession,
   setLoading,
@@ -11,10 +13,75 @@ import {
 } from '../store/gameSlice';
 import { setHealthStatus } from '../store/uiSlice';
 
+const ACTIVE_GAME_ID_KEY = 'clockwork_active_game_id';
+const baselineStorageKey = (gameId) => `clockwork_baseline_${gameId}`;
+
+// Shared across all hook instances so overlapping analysis calls never race.
+let latestAnalysisRequestId = 0;
+
+function loadSavedBaseline(gameId) {
+  try {
+    const raw = sessionStorage.getItem(baselineStorageKey(gameId));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function useGameActions() {
   const dispatch = useDispatch();
-  const { selectedMapId, selectedDifficulty, session, isDemoMode } = useSelector(
-    (state) => state.game
+  const { selectedMapId, selectedDifficulty, session, isDemoMode } =
+    useSelector((state) => state.game);
+
+  const refreshAnalysisForGame = useCallback(
+    async (gameId, captureAsBaseline = false) => {
+      const requestId = ++latestAnalysisRequestId;
+      dispatch(setAnalysisState({ status: 'loading', message: null, result: null }));
+      try {
+        const result = await api.analyzeGame(gameId);
+        if (
+          requestId !== latestAnalysisRequestId ||
+          sessionStorage.getItem(ACTIVE_GAME_ID_KEY) !== gameId
+        ) {
+          return null;
+        }
+        dispatch(
+          setAnalysisState({
+            status: 'ready',
+            message: 'C++ engine analysis completed.',
+            result,
+          })
+        );
+        if (captureAsBaseline) {
+          try {
+            sessionStorage.setItem(
+              baselineStorageKey(gameId),
+              JSON.stringify(result)
+            );
+          } catch {
+            // Ignore storage quota errors while still keeping baseline in Redux.
+          }
+          dispatch(setBaselineAnalysis(result));
+        }
+        return result;
+      } catch (err) {
+        if (
+          requestId !== latestAnalysisRequestId ||
+          sessionStorage.getItem(ACTIVE_GAME_ID_KEY) !== gameId
+        ) {
+          return null;
+        }
+        dispatch(
+          setAnalysisState({
+            status: err.code === 'ENGINE_NOT_READY' ? 'unavailable' : 'error',
+            message: err.message,
+            result: null,
+          })
+        );
+        return null;
+      }
+    },
+    [dispatch]
   );
 
   const checkHealth = useCallback(async () => {
@@ -40,15 +107,55 @@ export function useGameActions() {
     }
   }, [dispatch]);
 
+  const restoreSession = useCallback(async () => {
+    const storedGameId = sessionStorage.getItem(ACTIVE_GAME_ID_KEY);
+    if (!storedGameId) {
+      return false;
+    }
+
+    dispatch(setLoading(true));
+    try {
+      const restored = await api.getGame(storedGameId);
+      if (sessionStorage.getItem(ACTIVE_GAME_ID_KEY) !== storedGameId) {
+        return false;
+      }
+      const savedBaseline = loadSavedBaseline(restored.gameId);
+      dispatch(setGameSession({ session: restored, isDemoMode: false }));
+      dispatch(setBaselineAnalysis(savedBaseline));
+      if (restored.status === 'active') {
+        await refreshAnalysisForGame(restored.gameId, false);
+      }
+      return true;
+    } catch (err) {
+      if (sessionStorage.getItem(ACTIVE_GAME_ID_KEY) !== storedGameId) {
+        return false;
+      }
+      if (err.status === 404 || err.code === 'GAME_NOT_FOUND') {
+        sessionStorage.removeItem(ACTIVE_GAME_ID_KEY);
+        sessionStorage.removeItem(baselineStorageKey(storedGameId));
+        dispatch(resetToDemo());
+      }
+      return false;
+    } finally {
+      dispatch(setLoading(false));
+    }
+  }, [dispatch, refreshAnalysisForGame]);
+
   const startShift = useCallback(async () => {
     dispatch(setLoading(true));
     dispatch(setError(null));
+    const previousGameId = sessionStorage.getItem(ACTIVE_GAME_ID_KEY);
     try {
       const created = await api.createGame(selectedMapId, selectedDifficulty);
+      if (previousGameId && previousGameId !== created.gameId) {
+        sessionStorage.removeItem(baselineStorageKey(previousGameId));
+      }
+      sessionStorage.setItem(ACTIVE_GAME_ID_KEY, created.gameId);
       dispatch(setGameSession({ session: created, isDemoMode: false }));
       dispatch(setSelectedRequestId(null));
+      dispatch(setBaselineAnalysis(null));
       dispatch(incrementShiftNumber());
-      dispatch(setAnalysisState({ status: 'idle', message: null, result: null }));
+      await refreshAnalysisForGame(created.gameId, true);
       return true;
     } catch (err) {
       dispatch(
@@ -61,7 +168,7 @@ export function useGameActions() {
     } finally {
       dispatch(setLoading(false));
     }
-  }, [dispatch, selectedDifficulty, selectedMapId]);
+  }, [dispatch, refreshAnalysisForGame, selectedDifficulty, selectedMapId]);
 
   const acceptDelivery = useCallback(
     async (requestId) => {
@@ -78,6 +185,7 @@ export function useGameActions() {
       try {
         const updated = await api.acceptDelivery(session.gameId, requestId);
         dispatch(setGameSession({ session: updated, isDemoMode: false }));
+        await refreshAnalysisForGame(updated.gameId, false);
         return true;
       } catch (err) {
         dispatch(setError(err.message));
@@ -86,7 +194,7 @@ export function useGameActions() {
         dispatch(setLoading(false));
       }
     },
-    [dispatch, isDemoMode, session.gameId]
+    [dispatch, isDemoMode, refreshAnalysisForGame, session.gameId]
   );
 
   const advanceTurn = useCallback(
@@ -104,6 +212,9 @@ export function useGameActions() {
       try {
         const updated = await api.advanceGame(session.gameId, action);
         dispatch(setGameSession({ session: updated, isDemoMode: false }));
+        if (updated.status === 'active') {
+          await refreshAnalysisForGame(updated.gameId, false);
+        }
         return updated;
       } catch (err) {
         dispatch(setError(err.message));
@@ -112,7 +223,7 @@ export function useGameActions() {
         dispatch(setLoading(false));
       }
     },
-    [dispatch, isDemoMode, session.gameId]
+    [dispatch, isDemoMode, refreshAnalysisForGame, session.gameId]
   );
 
   const runAnalysis = useCallback(async () => {
@@ -127,28 +238,8 @@ export function useGameActions() {
       );
       return null;
     }
-    dispatch(setAnalysisState({ status: 'loading', message: null, result: null }));
-    try {
-      const result = await api.analyzeGame(session.gameId);
-      dispatch(
-        setAnalysisState({
-          status: 'ready',
-          message: 'C++ engine analysis completed.',
-          result,
-        })
-      );
-      return result;
-    } catch (err) {
-      dispatch(
-        setAnalysisState({
-          status: err.code === 'ENGINE_NOT_READY' ? 'unavailable' : 'error',
-          message: err.message,
-          result: null,
-        })
-      );
-      return null;
-    }
-  }, [dispatch, isDemoMode, session.gameId]);
+    return refreshAnalysisForGame(session.gameId, false);
+  }, [dispatch, isDemoMode, refreshAnalysisForGame, session.gameId]);
 
   const toggleRoad = useCallback(
     async (road) => {
@@ -169,6 +260,7 @@ export function useGameActions() {
           open: !road.open,
         });
         dispatch(setGameSession({ session: updated, isDemoMode: false }));
+        await refreshAnalysisForGame(updated.gameId, false);
         return true;
       } catch (err) {
         dispatch(setError(err.message));
@@ -177,11 +269,12 @@ export function useGameActions() {
         dispatch(setLoading(false));
       }
     },
-    [dispatch, isDemoMode, session.gameId]
+    [dispatch, isDemoMode, refreshAnalysisForGame, session.gameId]
   );
 
   return {
     checkHealth,
+    restoreSession,
     startShift,
     acceptDelivery,
     advanceTurn,

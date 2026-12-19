@@ -3,6 +3,13 @@ export function CourierStatusPanel({ session, routeInfo }) {
     (n) => n.id === session.currentNode
   );
 
+  const hasLiveRoute = Boolean(routeInfo);
+  const routeNodesText = !hasLiveRoute
+    ? 'Awaiting C++ CLI analysis'
+    : routeInfo.reachable && routeInfo.nodes?.length
+      ? routeInfo.nodes.join(' → ')
+      : 'No reachable recommended route';
+
   return (
     <section className="card" aria-label="Courier Status">
       <h2 className="card-title">Courier Status</h2>
@@ -40,15 +47,29 @@ export function CourierStatusPanel({ session, routeInfo }) {
 
       <div style={{ marginTop: '1rem' }}>
         <h3 className="card-title" style={{ fontSize: '0.95rem' }}>
-          Route Display
+          Recommended Route (Dijkstra Policy A)
         </h3>
-        <div className="stat-row">
-          <span className="muted">Shortest Path</span>
-          <span>
-            {routeInfo?.nodes?.length
-              ? routeInfo.nodes.join(' → ')
-              : 'Awaiting C++ CLI engine'}
-          </span>
+        <div className="stat-list">
+          <div className="stat-row">
+            <span className="muted">Path</span>
+            <span>{routeNodesText}</span>
+          </div>
+          <div className="stat-row">
+            <span className="muted">Travel Time</span>
+            <strong>
+              {hasLiveRoute && routeInfo.reachable
+                ? `${routeInfo.travelTime} min`
+                : '—'}
+            </strong>
+          </div>
+          <div className="stat-row">
+            <span className="muted">Route Energy</span>
+            <strong>
+              {hasLiveRoute && routeInfo.reachable
+                ? `${routeInfo.energyCost} units`
+                : '—'}
+            </strong>
+          </div>
         </div>
       </div>
     </section>

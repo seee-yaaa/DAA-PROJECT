@@ -93,6 +93,7 @@ export function GameplayPage() {
           currentNode={session.currentNode}
           selectedDestination={selectedDelivery?.destinationNode ?? null}
           activeDestination={activeDelivery?.destinationNode ?? null}
+          routeNodes={analysisResult?.route?.nodes ?? []}
           onToggleRoad={toggleRoad}
           isDemoMode={isDemoMode}
         />
@@ -107,6 +108,15 @@ export function GameplayPage() {
           nodes={session.nodes}
           selectedRequestId={selectedRequestId}
           onSelectRequest={(id) => dispatch(setSelectedRequestId(id))}
+          sortedDeliveries={analysisResult?.sortedDeliveries ?? null}
+          greedyRequestId={
+            analysisResult?.greedyRecommendation?.hasRecommendation
+              ? analysisResult.greedyRecommendation.requestId
+              : null
+          }
+          dpSelectedIds={
+            analysisResult?.dynamicProgramming?.selectedRequestIds ?? []
+          }
         />
       </div>
 

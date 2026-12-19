@@ -1,13 +1,22 @@
+function edgeKey(a, b) {
+  return a < b ? `${a}-${b}` : `${b}-${a}`;
+}
+
 export function CityMap({
   nodes = [],
   roads = [],
   currentNode = 0,
   selectedDestination = null,
   activeDestination = null,
+  routeNodes = [],
   onToggleRoad,
   isDemoMode = true,
 }) {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const routeEdgeKeys = new Set();
+  for (let i = 0; i + 1 < routeNodes.length; i += 1) {
+    routeEdgeKeys.add(edgeKey(routeNodes[i], routeNodes[i + 1]));
+  }
 
   return (
     <section className="card" aria-label="City Road Network">
@@ -40,6 +49,8 @@ export function CityMap({
 
           const midX = (fromNode.x + toNode.x) / 2;
           const midY = (fromNode.y + toNode.y) / 2;
+          const isRouteEdge =
+            road.open && routeEdgeKeys.has(edgeKey(road.from, road.to));
 
           return (
             <g
@@ -52,8 +63,14 @@ export function CityMap({
                 y1={fromNode.y}
                 x2={toNode.x}
                 y2={toNode.y}
-                stroke={road.open ? '#334155' : '#f43f5e'}
-                strokeWidth={road.open ? 4 : 3}
+                stroke={
+                  !road.open
+                    ? '#f43f5e'
+                    : isRouteEdge
+                      ? '#38bdf8'
+                      : '#334155'
+                }
+                strokeWidth={!road.open ? 3 : isRouteEdge ? 6 : 4}
                 strokeDasharray={road.open ? undefined : '6 5'}
               />
               <rect
@@ -63,14 +80,26 @@ export function CityMap({
                 height="20"
                 rx="4"
                 fill="#0b1020"
-                stroke={road.open ? '#2b3a67' : '#f43f5e'}
+                stroke={
+                  !road.open
+                    ? '#f43f5e'
+                    : isRouteEdge
+                      ? '#38bdf8'
+                      : '#2b3a67'
+                }
                 strokeWidth="1"
               />
               <text
                 x={midX}
                 y={midY + 3}
                 textAnchor="middle"
-                fill={road.open ? '#cbd5e1' : '#fda4af'}
+                fill={
+                  !road.open
+                    ? '#fda4af'
+                    : isRouteEdge
+                      ? '#38bdf8'
+                      : '#cbd5e1'
+                }
                 fontSize="10"
               >
                 {road.open ? `${road.travelTime}m/${road.energyCost}e` : 'BLOCKED'}
@@ -134,7 +163,7 @@ export function CityMap({
       <div className="map-legend">
         <span className="legend-item">
           <span className="legend-swatch" style={{ backgroundColor: '#38bdf8' }} />
-          Courier Location
+          Courier / Recommended Route
         </span>
         <span className="legend-item">
           <span className="legend-swatch" style={{ backgroundColor: '#10b981' }} />

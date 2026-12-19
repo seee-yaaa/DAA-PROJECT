@@ -1,15 +1,19 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { useGameActions } from '../hooks/useGameActions';
 
 export function MainLayout() {
   const { backendStatus } = useSelector((state) => state.ui);
-  const { checkHealth } = useGameActions();
+  const { checkHealth, restoreSession } = useGameActions();
+  const initializedRef = useRef(false);
 
   useEffect(() => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
     checkHealth();
-  }, [checkHealth]);
+    restoreSession();
+  }, [checkHealth, restoreSession]);
 
   const navItems = [
     { to: '/', label: 'Home', end: true },

@@ -8,6 +8,7 @@ const initialState = {
   session: DEMO_GAME_SESSION,
   isDemoMode: true,
   selectedRequestId: null,
+  baselineAnalysis: null,
   analysisStatus: 'idle', // 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
   analysisMessage: null,
   analysisResult: null,
@@ -41,6 +42,9 @@ const gameSlice = createSlice({
     setSelectedRequestId(state, action) {
       state.selectedRequestId = action.payload;
     },
+    setBaselineAnalysis(state, action) {
+      state.baselineAnalysis = action.payload;
+    },
     setAnalysisState(state, action) {
       state.analysisStatus = action.payload.status;
       state.analysisMessage = action.payload.message ?? null;
@@ -53,6 +57,7 @@ const gameSlice = createSlice({
       state.session = DEMO_GAME_SESSION;
       state.isDemoMode = true;
       state.selectedRequestId = null;
+      state.baselineAnalysis = null;
       state.analysisStatus = 'idle';
       state.analysisMessage = null;
       state.analysisResult = null;
@@ -67,6 +72,7 @@ export const {
   setError,
   setGameSession,
   setSelectedRequestId,
+  setBaselineAnalysis,
   setAnalysisState,
   incrementShiftNumber,
   resetToDemo,

@@ -21,6 +21,7 @@ export function GameSetupPage() {
     const started = await startShift();
     if (!started) {
       dispatch(resetToDemo());
+      sessionStorage.removeItem('clockwork_active_game_id');
     }
     navigate('/play');
   };
