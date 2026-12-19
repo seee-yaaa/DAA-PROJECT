@@ -2,6 +2,7 @@
 
 #include "Backtracking.hpp"
 #include "DeliveryRequest.hpp"
+#include "Dijkstra.hpp"
 #include "DynamicProgramming.hpp"
 #include "GameState.hpp"
 #include "Graph.hpp"
@@ -117,42 +118,130 @@ struct ParsedRoad {
     bool open = true;
 };
 
-} // namespace
+bool parseRoadsArray(
+    const json& root,
+    std::vector<ParsedRoad>& roads,
+    int& maxVertexSeen,
+    std::string& err
+) {
+    if (!root.contains("roads") || !root.at("roads").is_array()) {
+        err = "Missing or invalid 'roads' array.";
+        return false;
+    }
 
-JsonCommandResult processJsonCommand(const std::string& inputJson) {
+    for (const json& r : root.at("roads")) {
+        if (!r.is_object()) {
+            err = "Each road entry must be a JSON object.";
+            return false;
+        }
+        ParsedRoad road;
+        if (!readRequiredInt(r, "from", road.from, err) ||
+            !readRequiredInt(r, "to", road.to, err) ||
+            !readRequiredInt(r, "travelTime", road.travelTime, err) ||
+            !readRequiredInt(r, "energyCost", road.energyCost, err)) {
+            err = "Invalid road entry: " + err;
+            return false;
+        }
+        if (r.contains("open")) {
+            if (!r.at("open").is_boolean()) {
+                err = "Road field 'open' must be a boolean.";
+                return false;
+            }
+            road.open = r.at("open").get<bool>();
+        }
+        if (road.from < 0 || road.to < 0 || road.travelTime < 0 || road.energyCost < 0) {
+            err = "Road endpoints and costs must be non-negative.";
+            return false;
+        }
+        maxVertexSeen = std::max({maxVertexSeen, road.from, road.to});
+        roads.push_back(road);
+    }
+    return true;
+}
+
+bool buildGraphFromJson(
+    const json& root,
+    const std::vector<ParsedRoad>& roads,
+    int maxVertexSeen,
+    Graph& outGraph,
+    std::string& err
+) {
+    int nodeCount = maxVertexSeen + 1;
+    if (root.contains("nodeCount") && !root.at("nodeCount").is_null()) {
+        if (!readRequiredInt(root, "nodeCount", nodeCount, err)) {
+            err = "Invalid nodeCount: " + err;
+            return false;
+        }
+        if (nodeCount < 1) {
+            err = "nodeCount must be at least 1.";
+            return false;
+        }
+        if (maxVertexSeen >= nodeCount) {
+            err = "Vertex index exceeds specified nodeCount.";
+            return false;
+        }
+    }
+
+    Graph graph(nodeCount);
+    for (const ParsedRoad& road : roads) {
+        if (!graph.addRoad(road.from, road.to, road.travelTime, road.energyCost)) {
+            err = "Failed to add road (self-loop, duplicate, or invalid vertex).";
+            return false;
+        }
+        if (!road.open) {
+            graph.blockRoad(road.from, road.to);
+        }
+    }
+
+    outGraph = std::move(graph);
+    return true;
+}
+
+JsonCommandResult handleRouteCommand(const json& root) {
     JsonCommandResult result;
+    std::string err;
 
-    const bool allWhitespace = std::all_of(inputJson.begin(), inputJson.end(), [](unsigned char ch) {
-        return std::isspace(ch) != 0;
-    });
-    if (allWhitespace) {
-        result.errorMessage = "Input JSON is empty.";
+    int sourceNode = -1;
+    int destinationNode = -1;
+    if (!readRequiredInt(root, "sourceNode", sourceNode, err) ||
+        !readRequiredInt(root, "destinationNode", destinationNode, err)) {
+        result.errorMessage = "Invalid route request: " + err;
+        return result;
+    }
+    if (sourceNode < 0 || destinationNode < 0) {
+        result.errorMessage = "Route sourceNode and destinationNode must be non-negative.";
         return result;
     }
 
-    json root;
-    try {
-        root = json::parse(inputJson);
-    } catch (const json::parse_error& ex) {
-        result.errorMessage = std::string("Malformed JSON: ") + ex.what();
+    std::vector<ParsedRoad> roads;
+    int maxVertexSeen = std::max(sourceNode, destinationNode);
+    if (!parseRoadsArray(root, roads, maxVertexSeen, err)) {
+        result.errorMessage = err;
         return result;
     }
 
-    if (!root.is_object()) {
-        result.errorMessage = "Root JSON value must be an object.";
+    Graph graph(0);
+    if (!buildGraphFromJson(root, roads, maxVertexSeen, graph, err)) {
+        result.errorMessage = err;
         return result;
     }
 
-    if (!root.contains("command") || !root.at("command").is_string()) {
-        result.errorMessage = "Missing or invalid 'command' field (expected string).";
-        return result;
-    }
-    const std::string command = root.at("command").get<std::string>();
-    if (command != "analyze") {
-        result.errorMessage = "Unsupported command '" + command + "'. Expected 'analyze'.";
-        return result;
-    }
+    const RouteResult route = findShortestRoute(graph, sourceNode, destinationNode);
+    json response = {
+        {"command", "route"},
+        {"reachable", route.reachable},
+        {"travelTime", route.totalTravelTime},
+        {"energyCost", route.totalEnergy},
+        {"nodes", route.path},
+    };
 
+    result.ok = true;
+    result.outputJson = response.dump();
+    return result;
+}
+
+JsonCommandResult handleAnalyzeCommand(const json& root) {
+    JsonCommandResult result;
     if (!root.contains("gameState") || !root.at("gameState").is_object()) {
         result.errorMessage = "Missing or invalid 'gameState' object.";
         return result;
@@ -178,39 +267,11 @@ JsonCommandResult processJsonCommand(const std::string& inputJson) {
         return result;
     }
 
-    if (!root.contains("roads") || !root.at("roads").is_array()) {
-        result.errorMessage = "Missing or invalid 'roads' array.";
-        return result;
-    }
     std::vector<ParsedRoad> roads;
     int maxVertexSeen = courier.currentNode;
-
-    for (const json& r : root.at("roads")) {
-        if (!r.is_object()) {
-            result.errorMessage = "Each road entry must be a JSON object.";
-            return result;
-        }
-        ParsedRoad road;
-        if (!readRequiredInt(r, "from", road.from, err) ||
-            !readRequiredInt(r, "to", road.to, err) ||
-            !readRequiredInt(r, "travelTime", road.travelTime, err) ||
-            !readRequiredInt(r, "energyCost", road.energyCost, err)) {
-            result.errorMessage = "Invalid road entry: " + err;
-            return result;
-        }
-        if (r.contains("open")) {
-            if (!r.at("open").is_boolean()) {
-                result.errorMessage = "Road field 'open' must be a boolean.";
-                return result;
-            }
-            road.open = r.at("open").get<bool>();
-        }
-        if (road.from < 0 || road.to < 0 || road.travelTime < 0 || road.energyCost < 0) {
-            result.errorMessage = "Road endpoints and costs must be non-negative.";
-            return result;
-        }
-        maxVertexSeen = std::max({maxVertexSeen, road.from, road.to});
-        roads.push_back(road);
+    if (!parseRoadsArray(root, roads, maxVertexSeen, err)) {
+        result.errorMessage = err;
+        return result;
     }
 
     if (!root.contains("deliveries") || !root.at("deliveries").is_array()) {
@@ -256,31 +317,10 @@ JsonCommandResult processJsonCommand(const std::string& inputJson) {
         deliveries.push_back(req);
     }
 
-    int nodeCount = maxVertexSeen + 1;
-    if (root.contains("nodeCount") && !root.at("nodeCount").is_null()) {
-        if (!readRequiredInt(root, "nodeCount", nodeCount, err)) {
-            result.errorMessage = "Invalid nodeCount: " + err;
-            return result;
-        }
-        if (nodeCount < 1) {
-            result.errorMessage = "nodeCount must be at least 1.";
-            return result;
-        }
-        if (maxVertexSeen >= nodeCount) {
-            result.errorMessage = "Vertex index exceeds specified nodeCount.";
-            return result;
-        }
-    }
-
-    Graph graph(nodeCount);
-    for (const ParsedRoad& road : roads) {
-        if (!graph.addRoad(road.from, road.to, road.travelTime, road.energyCost)) {
-            result.errorMessage = "Failed to add road (self-loop, duplicate, or invalid vertex).";
-            return result;
-        }
-        if (!road.open) {
-            graph.blockRoad(road.from, road.to);
-        }
+    Graph graph(0);
+    if (!buildGraphFromJson(root, roads, maxVertexSeen, graph, err)) {
+        result.errorMessage = err;
+        return result;
     }
 
     const MergeSortResult sortedRes = sortDeliveries(deliveries);
@@ -347,5 +387,48 @@ JsonCommandResult processJsonCommand(const std::string& inputJson) {
 
     result.ok = true;
     result.outputJson = response.dump();
+    return result;
+}
+
+} // namespace
+
+JsonCommandResult processJsonCommand(const std::string& inputJson) {
+    JsonCommandResult result;
+
+    const bool allWhitespace = std::all_of(inputJson.begin(), inputJson.end(), [](unsigned char ch) {
+        return std::isspace(ch) != 0;
+    });
+    if (allWhitespace) {
+        result.errorMessage = "Input JSON is empty.";
+        return result;
+    }
+
+    json root;
+    try {
+        root = json::parse(inputJson);
+    } catch (const json::parse_error& ex) {
+        result.errorMessage = std::string("Malformed JSON: ") + ex.what();
+        return result;
+    }
+
+    if (!root.is_object()) {
+        result.errorMessage = "Root JSON value must be an object.";
+        return result;
+    }
+
+    if (!root.contains("command") || !root.at("command").is_string()) {
+        result.errorMessage = "Missing or invalid 'command' field (expected string).";
+        return result;
+    }
+
+    const std::string command = root.at("command").get<std::string>();
+    if (command == "analyze") {
+        return handleAnalyzeCommand(root);
+    }
+    if (command == "route") {
+        return handleRouteCommand(root);
+    }
+
+    result.errorMessage = "Unsupported command '" + command + "'. Expected 'analyze' or 'route'.";
     return result;
 }

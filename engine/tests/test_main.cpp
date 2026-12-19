@@ -1555,6 +1555,156 @@ void testJsonUnreachableAndTypeValidation() {
     std::cout << "[PASS] JsonAdapter Test 10: Unreachable target & strict integer type checks\n";
 }
 
+void testJsonRouteNormalReachable() {
+    const std::string req = R"({
+        "command": "route",
+        "nodeCount": 4,
+        "sourceNode": 0,
+        "destinationNode": 3,
+        "roads": [
+            { "from": 0, "to": 1, "travelTime": 4, "energyCost": 3, "open": true },
+            { "from": 1, "to": 3, "travelTime": 5, "energyCost": 4, "open": true },
+            { "from": 0, "to": 3, "travelTime": 15, "energyCost": 2, "open": true }
+        ]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("command") == "route");
+    assert(out.at("reachable") == true);
+    assert(out.at("travelTime") == 9);
+    assert(out.at("energyCost") == 7);
+    assert((out.at("nodes").get<std::vector<int>>() == std::vector<int>{0, 1, 3}));
+    std::cout << "[PASS] JsonRoute Test 1: Normal reachable route\n";
+}
+
+void testJsonRouteBlockedRoadDetour() {
+    const std::string req = R"({
+        "command": "route",
+        "nodeCount": 4,
+        "sourceNode": 0,
+        "destinationNode": 3,
+        "roads": [
+            { "from": 0, "to": 3, "travelTime": 2, "energyCost": 1, "open": false },
+            { "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true },
+            { "from": 1, "to": 3, "travelTime": 4, "energyCost": 3, "open": true }
+        ]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("reachable") == true);
+    assert(out.at("travelTime") == 7);
+    assert(out.at("energyCost") == 5);
+    assert((out.at("nodes").get<std::vector<int>>() == std::vector<int>{0, 1, 3}));
+    std::cout << "[PASS] JsonRoute Test 2: Blocked-road detour\n";
+}
+
+void testJsonRouteUnreachableDestination() {
+    const std::string req = R"({
+        "command": "route",
+        "nodeCount": 4,
+        "sourceNode": 0,
+        "destinationNode": 3,
+        "roads": [
+            { "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true },
+            { "from": 2, "to": 3, "travelTime": 2, "energyCost": 1, "open": true }
+        ]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("command") == "route");
+    assert(out.at("reachable") == false);
+    assert(out.at("travelTime") == 0);
+    assert(out.at("energyCost") == 0);
+    assert(out.at("nodes").empty());
+    std::cout << "[PASS] JsonRoute Test 3: Unreachable destination\n";
+}
+
+void testJsonRouteSourceEqualsDestination() {
+    const std::string req = R"({
+        "command": "route",
+        "nodeCount": 3,
+        "sourceNode": 2,
+        "destinationNode": 2,
+        "roads": [{ "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true }]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("reachable") == true);
+    assert(out.at("travelTime") == 0);
+    assert(out.at("energyCost") == 0);
+    assert((out.at("nodes").get<std::vector<int>>() == std::vector<int>{2}));
+    std::cout << "[PASS] JsonRoute Test 4: Source equals destination\n";
+}
+
+void testJsonRouteIsolatedNodeWithNodeCount() {
+    const std::string req = R"({
+        "command": "route",
+        "nodeCount": 6,
+        "sourceNode": 0,
+        "destinationNode": 5,
+        "roads": [{ "from": 0, "to": 1, "travelTime": 4, "energyCost": 2, "open": true }]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("reachable") == false);
+    assert(out.at("nodes").empty());
+    std::cout << "[PASS] JsonRoute Test 5: Isolated node with explicit nodeCount\n";
+}
+
+void testJsonRouteInvalidSourceIndex() {
+    assert(!processJsonCommand(R"({"command":"route","nodeCount":3,"sourceNode":-1,"destinationNode":1,"roads":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"route","nodeCount":3,"sourceNode":3,"destinationNode":1,"roads":[]})").ok);
+    std::cout << "[PASS] JsonRoute Test 6: Invalid source index rejected\n";
+}
+
+void testJsonRouteInvalidDestinationIndex() {
+    assert(!processJsonCommand(R"({"command":"route","nodeCount":3,"sourceNode":0,"destinationNode":-1,"roads":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"route","nodeCount":3,"sourceNode":0,"destinationNode":5,"roads":[]})").ok);
+    std::cout << "[PASS] JsonRoute Test 7: Invalid destination index rejected\n";
+}
+
+void testJsonRouteMalformedJson() {
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":0,"roads":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":"0","destinationNode":1,"roads":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"route", bad json)").ok);
+    std::cout << "[PASS] JsonRoute Test 8: Malformed route JSON rejected\n";
+}
+
+void testJsonRouteInvalidRoadData() {
+    // Self-loop
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":0,"destinationNode":1,"roads":[{"from":0,"to":0,"travelTime":1,"energyCost":1,"open":true}]})").ok);
+    // Duplicate road
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":0,"destinationNode":1,"roads":[{"from":0,"to":1,"travelTime":1,"energyCost":1,"open":true},{"from":1,"to":0,"travelTime":2,"energyCost":1,"open":true}]})").ok);
+    // Negative weight
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":0,"destinationNode":1,"roads":[{"from":0,"to":1,"travelTime":-2,"energyCost":1,"open":true}]})").ok);
+    // Non-boolean open
+    assert(!processJsonCommand(R"({"command":"route","sourceNode":0,"destinationNode":1,"roads":[{"from":0,"to":1,"travelTime":2,"energyCost":1,"open":"yes"}]})").ok);
+    std::cout << "[PASS] JsonRoute Test 9: Invalid road data rejected\n";
+}
+
+void testJsonAnalyzeRegressionStillWorks() {
+    const std::string req = R"({
+        "command": "analyze",
+        "nodeCount": 4,
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 30, "remainingBattery": 30, "score": 0 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 4, "energyCost": 3, "open": true }],
+        "deliveries": [{ "id": 1, "pickupNode": -1, "destinationNode": 1, "reward": 35, "deadline": 15, "serviceTime": 2, "estimatedEnergy": 6, "status": "pending" }]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("command") == "analyze");
+    assert(out.at("greedyRecommendation").at("requestId") == 1);
+    assert(out.at("dynamicProgramming").at("maximumReward") == 35);
+    assert(out.at("backtracking").at("bestReward") == 35);
+    std::cout << "[PASS] JsonRoute Test 10: Existing analyze regression verified\n";
+}
+
 } // namespace
 
 int main() {
@@ -1643,6 +1793,17 @@ int main() {
     testJsonEmptyDeliveries();
     testJsonUnreachableAndTypeValidation();
 
-    std::cout << "\nAll 79 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter) passed.\n";
+    testJsonRouteNormalReachable();
+    testJsonRouteBlockedRoadDetour();
+    testJsonRouteUnreachableDestination();
+    testJsonRouteSourceEqualsDestination();
+    testJsonRouteIsolatedNodeWithNodeCount();
+    testJsonRouteInvalidSourceIndex();
+    testJsonRouteInvalidDestinationIndex();
+    testJsonRouteMalformedJson();
+    testJsonRouteInvalidRoadData();
+    testJsonAnalyzeRegressionStillWorks();
+
+    std::cout << "\nAll 89 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute) passed.\n";
     return 0;
 }

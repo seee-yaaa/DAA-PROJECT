@@ -143,3 +143,56 @@ When `deliveries` is `[]`:
 - `dynamicProgramming.validInput = true`, `selectedRequestIds = []`, `maximumReward = 0`.
 - `backtracking.validInput = true`, `feasible = true`, `fullSetFeasible = true`, `sequence = []`, `bestReward = 0`.
 - `route` is `{ "reachable": false, "nodes": [], "travelTime": 0, "energyCost": 0 }`.
+
+---
+
+## 4. Request & Response Schema (`route` Command)
+
+The `"route"` command runs `findShortestRoute(graph, sourceNode, destinationNode)` directly (`O((V + E) log V)`) without running Merge Sort, Greedy, DP, or Backtracking. Use `"analyze"` for full multi-paradigm insights and `"route"` for fast single-destination route validation/execution.
+
+### Request
+```json
+{
+  "command": "route",
+  "nodeCount": 8,
+  "sourceNode": 0,
+  "destinationNode": 7,
+  "roads": [
+    {
+      "from": 0,
+      "to": 1,
+      "travelTime": 4,
+      "energyCost": 3,
+      "open": true
+    }
+  ]
+}
+```
+
+### Reachable Response (exit code `0`)
+```json
+{
+  "command": "route",
+  "reachable": true,
+  "travelTime": 4,
+  "energyCost": 3,
+  "nodes": [0, 1]
+}
+```
+
+### Unreachable Response (exit code `0`)
+```json
+{
+  "command": "route",
+  "reachable": false,
+  "travelTime": 0,
+  "energyCost": 0,
+  "nodes": []
+}
+```
+
+### `route` Validation & Error Behavior (exit code `1`, `stderr`)
+- Rejects missing/non-integer/overflowing/negative `sourceNode` or `destinationNode`.
+- Rejects `nodeCount < 1` or any vertex index `>= nodeCount` (if `nodeCount` is omitted, infers `max(sourceNode, destinationNode, road endpoints) + 1`).
+- Rejects invalid `roads` entries, negative weights, self-loops, and duplicate roads; ignores `open: false` roads during Dijkstra.
+- Disconnected or blocked destinations with valid indices return exit code `0` with `reachable: false`.
