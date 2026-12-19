@@ -19,6 +19,8 @@ const CONNECTION_ERROR_CODES = new Set([
     'EHOSTUNREACH',
     'ECONNRESET',
     'PROTOCOL_CONNECTION_LOST',
+    'ER_BAD_DB_ERROR',
+    'ER_ACCESS_DENIED_ERROR',
 ]);
 
 function isConnectionError(err: unknown): boolean {

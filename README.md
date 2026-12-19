@@ -1,0 +1,82 @@
+# Clockwork Courier: The City Never Waits
+
+An algorithm-driven 2D delivery strategy game built for Design and Analysis of Algorithms (DAA).  
+The player operates a courier across the weighted road network of Chronopolis, managing limited shift time, battery capacity, delivery deadlines, and road disruptions.
+
+---
+
+## Project Status
+
+| Component | Status | Notes |
+|---|---|---|
+| C++ Core Models, City Graph & Dijkstra (Policy A) | Implemented & Unit-Tested | 10 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ Merge Sort, Greedy, DP, Backtracking & JSON CLI | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
+| Node.js + Express + TypeScript + MySQL Backend | Implemented | REST API with MySQL persistence + in-memory fallback |
+| React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) |
+
+---
+
+## Technology Stack
+
+- **Algorithm Engine:** C++17 (GCC 16.2.0 MinGW-w64, direct `g++` compilation)
+- **Backend:** Node.js, Express.js, TypeScript, MySQL (`mysql2/promise`)
+- **Frontend:** React 18, Vite, React Router DOM, Redux Toolkit, React Redux, CSS3
+
+---
+
+## Folder Structure
+
+```text
+DAA_Pro/
+├── engine/
+│   ├── include/          # C++ headers (DeliveryRequest, GameState, Graph, Dijkstra)
+│   ├── src/              # C++ implementations (Graph.cpp, Dijkstra.cpp)
+│   └── tests/            # C++ unit tests (test_main.cpp)
+├── backend/
+│   ├── sql/              # MySQL schema (schema.sql)
+│   ├── src/              # TypeScript Express API (config, models, services, controllers, routes)
+│   ├── .env.example      # Environment variable template
+│   ├── package.json
+│   └── tsconfig.json
+├── frontend/
+│   ├── src/              # React app (pages, components, layouts, store, hooks, services, styles)
+│   ├── .env.example      # Frontend API base URL template
+│   ├── eslint.config.js
+│   ├── index.html
+│   ├── package.json
+│   └── vite.config.js
+└── docs/
+    ├── graph-and-dijkstra.md
+    └── screenshots/
+```
+
+---
+
+## Setup & Execution (Windows PowerShell)
+
+### 1. C++ Engine Unit Tests (Graph & Dijkstra)
+```powershell
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
+.\engine\tests\run_tests.exe
+```
+
+### 2. Backend (Node.js + Express + TypeScript + MySQL)
+```powershell
+cd backend
+npm install
+Copy-Item .env.example .env   # Edit .env with your local MySQL credentials
+npm run build
+npm start
+```
+*(Optional MySQL setup: run `backend/sql/schema.sql` in MySQL. If MySQL is stopped or unavailable locally, the backend logs a warning and falls back to in-memory session storage.)*
+
+### 3. Frontend (React + Vite)
+```powershell
+cd frontend
+npm install
+Copy-Item .env.example .env   # Defaults to VITE_API_BASE_URL=http://localhost:4000
+npm run lint
+npm run build
+npm run dev
+```
+Open `http://localhost:5173` in your browser.
