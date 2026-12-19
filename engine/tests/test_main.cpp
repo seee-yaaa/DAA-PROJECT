@@ -2,6 +2,7 @@
 #include "Dijkstra.hpp"
 #include "GameState.hpp"
 #include "Graph.hpp"
+#include "Greedy.hpp"
 #include "MergeSort.hpp"
 
 #include <cassert>
@@ -391,6 +392,237 @@ void testMergeSortLargerBatchAndIntegrity() {
     std::cout << "[PASS] MergeSort Test 11: Larger batch (120 items) & data integrity\n";
 }
 
+Graph buildStarterCityGraph() {
+    Graph city(6);
+    assert(city.addRoad(0, 1, 4, 3));
+    assert(city.addRoad(0, 2, 5, 4));
+    assert(city.addRoad(1, 2, 3, 2));
+    assert(city.addRoad(1, 3, 4, 3));
+    assert(city.addRoad(2, 4, 4, 3));
+    assert(city.addRoad(3, 4, 2, 2));
+    assert(city.addRoad(3, 5, 5, 4));
+    return city;
+}
+
+void testGreedyEmptyList() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 60, 90, 0};
+    const std::vector<DeliveryRequest> requests;
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(!rec.hasRecommendation);
+    assert(rec.recommendedRequestId == -1);
+    assert(rec.inspectedCount == 0);
+    assert(rec.feasibleCount == 0);
+    assert(!rec.reason.empty());
+    std::cout << "[PASS] Greedy Test 1: Empty delivery list\n";
+}
+
+void testGreedySingleFeasibleDelivery() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 60, 90, 0};
+    // Path 0 -> 1 -> 3: travelTime = 8, energy = 6, serviceTime = 2 => totalTime = 10.
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 3, 40, 15, 2, 6)};
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 1);
+    assert(rec.feasibleCount == 1);
+    assert(rec.estimatedTravelTime == 8);
+    assert(rec.estimatedTotalTime == 10);
+    assert(rec.estimatedEnergy == 6);
+    assert(rec.route.reachable);
+    assert((rec.route.path == std::vector<int>{0, 1, 3}));
+    assert(rec.priorityScore > 0.0);
+    std::cout << "[PASS] Greedy Test 2: Single feasible delivery\n";
+}
+
+void testGreedyMultipleFeasibleHighestPriority() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 60, 90, 0};
+    // Req 1 -> node 1 (travel=4, service=1, total=5, energy=3, reward=45, deadline=10)
+    // Req 2 -> node 5 (travel=13, service=3, total=16, energy=10, reward=50, deadline=30)
+    // Req 1 has much higher reward-per-cost and urgency, so Greedy selects Req 1.
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(2, 5, 50, 30, 3, 10),
+        makeReq(1, 1, 45, 10, 1, 3),
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 1);
+    assert(rec.feasibleCount == 2);
+    assert((rec.route.path == std::vector<int>{0, 1}));
+    std::cout << "[PASS] Greedy Test 3: Multiple feasible deliveries (highest priority)\n";
+}
+
+void testGreedyUnreachableDestinationIgnored() {
+    Graph city(4);
+    assert(city.addRoad(0, 1, 4, 2));
+    assert(city.addRoad(2, 3, 2, 1)); // Disconnected component
+
+    const CourierState courier{0, 0, 60, 90, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(10, 3, 200, 50, 1, 1), // Unreachable, huge reward
+        makeReq(20, 1, 25, 20, 2, 2),  // Reachable
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 20);
+    assert(rec.feasibleCount == 1);
+    std::cout << "[PASS] Greedy Test 4: Unreachable destination ignored\n";
+}
+
+void testGreedyDeadlineMissedRejected() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 5, 55, 90, 0}; // currentTime = 5
+    // Req 1 -> node 3: travel=8, service=3 => completionTime = 5 + 11 = 16 > deadline 15 (infeasible)
+    // Req 2 -> node 1: travel=4, service=2 => completionTime = 5 + 6 = 11 <= deadline 12 (feasible)
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 3, 120, 15, 3, 6),
+        makeReq(2, 1, 30, 12, 2, 3),
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 2);
+    assert(rec.feasibleCount == 1);
+    std::cout << "[PASS] Greedy Test 5: Delivery missing deadline rejected\n";
+}
+
+void testGreedyNoFeasibleDeliveries() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 20, 5, 2, 0}; // Too little time and battery
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 40, 30, 2, 3),
+        makeReq(2, 3, 60, 40, 2, 6),
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(!rec.hasRecommendation);
+    assert(rec.recommendedRequestId == -1);
+    assert(rec.feasibleCount == 0);
+    assert(!rec.route.reachable);
+    std::cout << "[PASS] Greedy Test 6: No feasible deliveries\n";
+}
+
+void testGreedyEqualScoresDeterministicTieBreak() {
+    Graph city(3);
+    assert(city.addRoad(0, 1, 4, 2));
+    assert(city.addRoad(0, 2, 4, 2));
+
+    const CourierState courier{0, 0, 50, 50, 0};
+    // Both destinations have identical travelTime=4, energy=2, service=2, reward=40, deadline=20.
+    // Deterministic tie-breaker must pick lower ID (5 over 12), regardless of input order.
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(12, 2, 40, 20, 2, 2),
+        makeReq(5, 1, 40, 20, 2, 2),
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 5);
+    assert(rec.feasibleCount == 2);
+    std::cout << "[PASS] Greedy Test 7: Equal scores deterministic tie-breaking\n";
+}
+
+void testGreedyIgnoresNonPendingDeliveries() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 60, 90, 0};
+
+    DeliveryRequest completed = makeReq(1, 1, 500, 30, 1, 1);
+    completed.status = DeliveryStatus::Completed;
+
+    DeliveryRequest accepted = makeReq(2, 1, 400, 30, 1, 1);
+    accepted.status = DeliveryStatus::Accepted;
+
+    DeliveryRequest expired = makeReq(3, 1, 300, 30, 1, 1);
+    expired.status = DeliveryStatus::Expired;
+
+    DeliveryRequest pending = makeReq(4, 2, 25, 25, 2, 4);
+
+    const std::vector<DeliveryRequest> requests = {completed, accepted, expired, pending};
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 4);
+    assert(rec.feasibleCount == 1);
+    std::cout << "[PASS] Greedy Test 8: Non-pending deliveries ignored\n";
+}
+
+void testGreedyBatteryAndCourierStateConstraints() {
+    const Graph city = buildStarterCityGraph();
+    // Battery = 4: node 3 requires 6 energy (rejected), node 1 requires 3 energy (feasible).
+    const CourierState lowBatteryCourier{0, 0, 60, 4, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 3, 150, 30, 2, 6),
+        makeReq(2, 1, 35, 30, 2, 3),
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, lowBatteryCourier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 2);
+    assert(rec.feasibleCount == 1);
+
+    // Invalid courier vertex must fail safely.
+    const CourierState invalidCourier{99, 0, 60, 90, 0};
+    const GreedyRecommendation invalidRec = recommendNextDelivery(city, invalidCourier, requests);
+    assert(!invalidRec.hasRecommendation);
+    assert(invalidRec.feasibleCount == 0);
+    std::cout << "[PASS] Greedy Test 9: Battery and courier state constraints\n";
+}
+
+void testGreedyRespectsBlockedRoads() {
+    Graph city = buildStarterCityGraph();
+    assert(city.blockRoad(0, 1)); // Forces detour 0 -> 2 -> 1 (time 8, energy 6)
+    const CourierState courier{0, 0, 60, 5, 0}; // Battery 5: detour to node 1 (energy 6) now infeasible!
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 80, 20, 1, 3), // Would need 6 energy via detour
+        makeReq(2, 2, 30, 20, 1, 4), // Direct 0 -> 2 needs 4 energy (feasible)
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 2);
+    assert((rec.route.path == std::vector<int>{0, 2}));
+    std::cout << "[PASS] Greedy Test 10: Blocked road detour & energy check\n";
+}
+
+void testGreedyExactBoundaryFeasibility() {
+    const Graph city = buildStarterCityGraph();
+    // 0 -> 1 -> 3: travelTime = 8, energy = 6. With serviceTime = 2 => totalTime = 10.
+    // Exact boundary: currentTime (5) + totalTime (10) == deadline (15),
+    //                 totalTime (10) == remainingTime (10),
+    //                 totalEnergy (6) == remainingBattery (6).
+    const CourierState courier{0, 5, 10, 6, 0};
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 3, 50, 15, 2, 6)};
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 1);
+    assert(rec.feasibleCount == 1);
+    assert(rec.estimatedTotalTime == 10);
+    assert(rec.estimatedEnergy == 6);
+    std::cout << "[PASS] Greedy Test 11: Exact deadline, time, and battery boundaries\n";
+}
+
+void testGreedyInvalidDestinationRequestsIgnored() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 60, 90, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, -1, 200, 30, 1, 1), // Negative destination index
+        makeReq(2, 99, 200, 30, 1, 1), // Out-of-range destination index
+        makeReq(3, 1, 30, 20, 2, 3),   // Valid feasible request
+    };
+
+    const GreedyRecommendation rec = recommendNextDelivery(city, courier, requests);
+    assert(rec.hasRecommendation);
+    assert(rec.recommendedRequestId == 3);
+    assert(rec.inspectedCount == 3);
+    assert(rec.feasibleCount == 1);
+    std::cout << "[PASS] Greedy Test 12: Invalid destination indices ignored\n";
+}
+
 } // namespace
 
 int main() {
@@ -417,6 +649,19 @@ int main() {
     testMergeSortStabilityEqualKeys();
     testMergeSortLargerBatchAndIntegrity();
 
-    std::cout << "\nAll 21 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort) passed.\n";
+    testGreedyEmptyList();
+    testGreedySingleFeasibleDelivery();
+    testGreedyMultipleFeasibleHighestPriority();
+    testGreedyUnreachableDestinationIgnored();
+    testGreedyDeadlineMissedRejected();
+    testGreedyNoFeasibleDeliveries();
+    testGreedyEqualScoresDeterministicTieBreak();
+    testGreedyIgnoresNonPendingDeliveries();
+    testGreedyBatteryAndCourierStateConstraints();
+    testGreedyRespectsBlockedRoads();
+    testGreedyExactBoundaryFeasibility();
+    testGreedyInvalidDestinationRequestsIgnored();
+
+    std::cout << "\nAll 33 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy) passed.\n";
     return 0;
 }
