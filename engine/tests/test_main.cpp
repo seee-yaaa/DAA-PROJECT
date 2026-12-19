@@ -5,12 +5,14 @@
 #include "GameState.hpp"
 #include "Graph.hpp"
 #include "Greedy.hpp"
+#include "JsonAdapter.hpp"
 #include "MergeSort.hpp"
 
 #include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <limits>
+#include <nlohmann/json.hpp>
 #include <vector>
 
 namespace {
@@ -1372,6 +1374,187 @@ void testBtHardCandidateLimitCannotBeBypassed() {
     std::cout << "[PASS] Backtracking Test 20: Hard candidate limit (10) cannot be bypassed\n";
 }
 
+void testJsonValidAnalyzeAndFullStructure() {
+    const std::string req = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 60, "remainingBattery": 90, "score": 0 },
+        "roads": [
+            { "from": 0, "to": 1, "travelTime": 4, "energyCost": 3, "open": true },
+            { "from": 1, "to": 3, "travelTime": 4, "energyCost": 3, "open": true },
+            { "from": 0, "to": 2, "travelTime": 5, "energyCost": 4, "open": true }
+        ],
+        "deliveries": [
+            { "id": 2, "pickupNode": -1, "destinationNode": 2, "reward": 30, "deadline": 25, "serviceTime": 2, "estimatedEnergy": 4, "status": "pending" },
+            { "id": 1, "pickupNode": -1, "destinationNode": 3, "reward": 50, "deadline": 15, "serviceTime": 2, "estimatedEnergy": 6, "status": "pending" }
+        ]
+    })";
+
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+
+    assert(out.at("command") == "analyze");
+    assert(out.at("sortedDeliveries").size() == 2);
+    assert(out.at("sortedDeliveries")[0].at("id") == 1);
+    assert(out.at("mergeSort").at("batchSize") == 2);
+    assert(out.at("greedyRecommendation").at("hasRecommendation") == true);
+    assert(out.at("greedyRecommendation").at("requestId") == 1);
+    assert(out.at("dynamicProgramming").at("validInput") == true);
+    assert(out.at("dynamicProgramming").at("maximumReward") == 80);
+    assert(out.at("backtracking").at("validInput") == true);
+    assert(out.at("backtracking").at("feasible") == true);
+    assert(out.at("backtracking").at("bestReward") == 80);
+    assert(out.at("route").at("reachable") == true);
+    assert((out.at("route").at("nodes").get<std::vector<int>>() == std::vector<int>{0, 1, 3}));
+    std::cout << "[PASS] JsonAdapter Test 1: Valid analyze request & full serialization\n";
+}
+
+void testJsonMissingRequiredFields() {
+    assert(!processJsonCommand(R"({"command":"analyze"})").ok);
+    assert(!processJsonCommand(R"({"gameState":{"currentNode":0,"currentTime":0,"remainingTime":10,"remainingBattery":10},"roads":[],"deliveries":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"analyze","gameState":{"currentNode":0,"currentTime":0,"remainingTime":10},"roads":[],"deliveries":[]})").ok);
+    assert(!processJsonCommand(R"({"command":"analyze","gameState":{"currentNode":0,"currentTime":0,"remainingTime":10,"remainingBattery":10},"roads":[]})").ok);
+    std::cout << "[PASS] JsonAdapter Test 2: Missing required fields rejected\n";
+}
+
+void testJsonMalformedAndEmpty() {
+    assert(!processJsonCommand("").ok);
+    assert(!processJsonCommand("   \n\t ").ok);
+    assert(!processJsonCommand("{not valid json").ok);
+    assert(!processJsonCommand("[1, 2, 3]").ok);
+    std::cout << "[PASS] JsonAdapter Test 3: Malformed and empty JSON rejected\n";
+}
+
+void testJsonUnknownCommand() {
+    const std::string req = R"({
+        "command": "solve_everything",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 10, "remainingBattery": 10 },
+        "roads": [],
+        "deliveries": []
+    })";
+    assert(!processJsonCommand(req).ok);
+    std::cout << "[PASS] JsonAdapter Test 4: Unknown command rejected\n";
+}
+
+void testJsonInvalidNodeReferences() {
+    const std::string outOfRange = R"({
+        "command": "analyze",
+        "nodeCount": 3,
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 10, "remainingBattery": 10 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 2, "energyCost": 1, "open": true }],
+        "deliveries": [{ "id": 1, "destinationNode": 5, "reward": 20, "deadline": 15, "serviceTime": 1, "estimatedEnergy": 1, "status": "pending" }]
+    })";
+    assert(!processJsonCommand(outOfRange).ok);
+
+    const std::string negNode = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": -1, "currentTime": 0, "remainingTime": 10, "remainingBattery": 10 },
+        "roads": [],
+        "deliveries": []
+    })";
+    assert(!processJsonCommand(negNode).ok);
+    std::cout << "[PASS] JsonAdapter Test 5: Invalid node references rejected\n";
+}
+
+void testJsonDuplicateDeliveryIds() {
+    const std::string req = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 20, "remainingBattery": 20 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 2, "energyCost": 1, "open": true }],
+        "deliveries": [
+            { "id": 7, "destinationNode": 1, "reward": 20, "deadline": 15, "serviceTime": 1, "estimatedEnergy": 1, "status": "pending" },
+            { "id": 7, "destinationNode": 1, "reward": 30, "deadline": 20, "serviceTime": 1, "estimatedEnergy": 1, "status": "pending" }
+        ]
+    })";
+    assert(!processJsonCommand(req).ok);
+    std::cout << "[PASS] JsonAdapter Test 6: Duplicate delivery IDs rejected\n";
+}
+
+void testJsonUnknownDeliveryStatus() {
+    const std::string req = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 20, "remainingBattery": 20 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 2, "energyCost": 1, "open": true }],
+        "deliveries": [
+            { "id": 1, "destinationNode": 1, "reward": 20, "deadline": 15, "serviceTime": 1, "estimatedEnergy": 1, "status": "teleported" }
+        ]
+    })";
+    assert(!processJsonCommand(req).ok);
+    std::cout << "[PASS] JsonAdapter Test 7: Unknown delivery status rejected\n";
+}
+
+void testJsonBlockedRoadsAndDetour() {
+    const std::string req = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 30, "remainingBattery": 30 },
+        "roads": [
+            { "from": 0, "to": 2, "travelTime": 2, "energyCost": 1, "open": false },
+            { "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true },
+            { "from": 1, "to": 2, "travelTime": 3, "energyCost": 2, "open": true }
+        ],
+        "deliveries": [
+            { "id": 1, "destinationNode": 2, "reward": 40, "deadline": 20, "serviceTime": 1, "estimatedEnergy": 2, "status": "pending" }
+        ]
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("route").at("reachable") == true);
+    assert(out.at("route").at("travelTime") == 6);
+    assert((out.at("route").at("nodes").get<std::vector<int>>() == std::vector<int>{0, 1, 2}));
+    std::cout << "[PASS] JsonAdapter Test 8: Blocked road triggers detour route\n";
+}
+
+void testJsonEmptyDeliveries() {
+    const std::string req = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 30, "remainingBattery": 30 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true }],
+        "deliveries": []
+    })";
+    const JsonCommandResult res = processJsonCommand(req);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("sortedDeliveries").empty());
+    assert(out.at("mergeSort").at("batchSize") == 0);
+    assert(out.at("greedyRecommendation").at("hasRecommendation") == false);
+    assert(out.at("dynamicProgramming").at("maximumReward") == 0);
+    assert(out.at("backtracking").at("feasible") == true);
+    assert(out.at("route").at("reachable") == false);
+    std::cout << "[PASS] JsonAdapter Test 9: Empty deliveries array handled cleanly\n";
+}
+
+void testJsonUnreachableAndTypeValidation() {
+    const std::string unreachableReq = R"({
+        "command": "analyze",
+        "nodeCount": 4,
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 30, "remainingBattery": 30 },
+        "roads": [
+            { "from": 0, "to": 1, "travelTime": 3, "energyCost": 2, "open": true },
+            { "from": 2, "to": 3, "travelTime": 2, "energyCost": 1, "open": true }
+        ],
+        "deliveries": [
+            { "id": 1, "destinationNode": 3, "reward": 50, "deadline": 20, "serviceTime": 1, "estimatedEnergy": 1, "status": "pending" }
+        ]
+    })";
+    const JsonCommandResult res = processJsonCommand(unreachableReq);
+    assert(res.ok);
+    const nlohmann::json out = nlohmann::json::parse(res.outputJson);
+    assert(out.at("greedyRecommendation").at("hasRecommendation") == false);
+    assert(out.at("route").at("reachable") == false);
+
+    const std::string floatReward = R"({
+        "command": "analyze",
+        "gameState": { "currentNode": 0, "currentTime": 0, "remainingTime": 20, "remainingBattery": 20 },
+        "roads": [{ "from": 0, "to": 1, "travelTime": 2, "energyCost": 1, "open": true }],
+        "deliveries": [
+            { "id": 1, "destinationNode": 1, "reward": 20.5, "deadline": 15, "serviceTime": 1, "estimatedEnergy": 1, "status": "pending" }
+        ]
+    })";
+    assert(!processJsonCommand(floatReward).ok);
+    std::cout << "[PASS] JsonAdapter Test 10: Unreachable target & strict integer type checks\n";
+}
+
 } // namespace
 
 int main() {
@@ -1449,6 +1632,17 @@ int main() {
     testBtZeroRewardCandidatePolicy();
     testBtHardCandidateLimitCannotBeBypassed();
 
-    std::cout << "\nAll 69 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking) passed.\n";
+    testJsonValidAnalyzeAndFullStructure();
+    testJsonMissingRequiredFields();
+    testJsonMalformedAndEmpty();
+    testJsonUnknownCommand();
+    testJsonInvalidNodeReferences();
+    testJsonDuplicateDeliveryIds();
+    testJsonUnknownDeliveryStatus();
+    testJsonBlockedRoadsAndDetour();
+    testJsonEmptyDeliveries();
+    testJsonUnreachableAndTypeValidation();
+
+    std::cout << "\nAll 79 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter) passed.\n";
     return 0;
 }
