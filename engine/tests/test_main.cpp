@@ -2,6 +2,7 @@
 #include "DeliveryRequest.hpp"
 #include "Dijkstra.hpp"
 #include "DynamicProgramming.hpp"
+#include "ExhaustiveSubset.hpp"
 #include "GameState.hpp"
 #include "Graph.hpp"
 #include "Greedy.hpp"
@@ -14,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <vector>
 
 namespace {
@@ -1867,6 +1869,278 @@ void testInsertionSortEquivalenceLargeBatch() {
     std::cout << "[PASS] InsertionSort Test 10: Equivalence with MergeSort on 150 items\n";
 }
 
+void assertDpAndExhaustiveMatch(
+    const Graph& graph,
+    const CourierState& courier,
+    const std::vector<DeliveryRequest>& requests
+) {
+    const DpSubsetResult dp = selectCandidateSubset(graph, courier, requests);
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(graph, courier, requests);
+    assert(dp.validInput == ex.validInput);
+    assert(dp.maximumReward == ex.maximumReward);
+    assert(dp.selectedRequestIds == ex.selectedRequestIds);
+    assert(dp.totalEstimatedTime == ex.totalEstimatedTime);
+    assert(dp.totalEstimatedEnergy == ex.totalEstimatedEnergy);
+}
+
+void testExhaustiveEmptyRequests() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 15, 0};
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(city, courier, {});
+    assert(ex.validInput);
+    assert(ex.selectedRequestIds.empty());
+    assert(ex.maximumReward == 0);
+    assert(ex.subsetsEvaluated == 0);
+    assertDpAndExhaustiveMatch(city, courier, {});
+    std::cout << "[PASS] ExhaustiveSubset Test 1: Empty requests\n";
+}
+
+void testExhaustiveSingleRequest() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 10, 10, 0};
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 1, 45, 20, 2, 5)};
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(city, courier, requests);
+    assert(ex.validInput);
+    assert(ex.eligibleCount == 1);
+    assert(ex.subsetsEvaluated == 2);
+    assert(ex.maximumReward == 45);
+    assert((ex.selectedRequestIds == std::vector<int>{1}));
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 2: Single request\n";
+}
+
+void testExhaustiveInvalidNegativeBudgets() {
+    const Graph city = buildStarterCityGraph();
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 1, 20, 10, 1, 1)};
+    const ExhaustiveSubsetResult negTime =
+        selectCandidateSubsetExhaustive(city, CourierState{0, 0, -1, 10, 0}, requests);
+    const ExhaustiveSubsetResult negBat =
+        selectCandidateSubsetExhaustive(city, CourierState{0, 0, 10, -1, 0}, requests);
+    assert(!negTime.validInput);
+    assert(!negBat.validInput);
+    assertDpAndExhaustiveMatch(city, CourierState{0, 0, -1, 10, 0}, requests);
+    assertDpAndExhaustiveMatch(city, CourierState{0, 0, 10, -1, 0}, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 3: Invalid negative budgets\n";
+}
+
+void testExhaustiveDuplicateIds() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(7, 1, 20, 10, 1, 2),
+        makeReq(7, 2, 30, 15, 1, 2),
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(city, courier, requests);
+    assert(!ex.validInput);
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 4: Duplicate IDs rejected\n";
+}
+
+void testExhaustiveNegativeCosts() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 20, 0};
+    const std::vector<DeliveryRequest> negReward = {makeReq(1, 1, -5, 10, 1, 2)};
+    const std::vector<DeliveryRequest> negSvc = {makeReq(2, 1, 10, 10, -1, 2)};
+    const std::vector<DeliveryRequest> negEnergy = {makeReq(3, 1, 10, 10, 1, -2)};
+    assert(!selectCandidateSubsetExhaustive(city, courier, negReward).validInput);
+    assert(!selectCandidateSubsetExhaustive(city, courier, negSvc).validInput);
+    assert(!selectCandidateSubsetExhaustive(city, courier, negEnergy).validInput);
+    assertDpAndExhaustiveMatch(city, courier, negReward);
+    assertDpAndExhaustiveMatch(city, courier, negSvc);
+    assertDpAndExhaustiveMatch(city, courier, negEnergy);
+    std::cout << "[PASS] ExhaustiveSubset Test 5: Negative reward/serviceTime/energy rejected\n";
+}
+
+void testExhaustiveInvalidSourceNode() {
+    const Graph city = buildStarterCityGraph();
+    const std::vector<DeliveryRequest> requests = {makeReq(1, 1, 20, 10, 1, 2)};
+    assert(!selectCandidateSubsetExhaustive(city, CourierState{-1, 0, 20, 20, 0}, requests).validInput);
+    assert(!selectCandidateSubsetExhaustive(city, CourierState{99, 0, 20, 20, 0}, requests).validInput);
+    assertDpAndExhaustiveMatch(city, CourierState{-1, 0, 20, 20, 0}, requests);
+    assertDpAndExhaustiveMatch(city, CourierState{99, 0, 20, 20, 0}, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 6: Invalid source node rejected\n";
+}
+
+void testExhaustiveUnreachableDestinations() {
+    Graph g(4);
+    assert(g.addRoad(0, 1, 3, 1));
+    // Vertices 2 and 3 are disconnected.
+    const CourierState courier{0, 0, 20, 20, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 2, 100, 50, 1, 1),
+        makeReq(2, 3, 90, 50, 1, 1),
+        makeReq(3, 1, 25, 50, 2, 3),
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(g, courier, requests);
+    assert(ex.validInput);
+    assert(ex.eligibleCount == 1);
+    assert(ex.subsetsEvaluated == 2);
+    assert(ex.maximumReward == 25);
+    assert((ex.selectedRequestIds == std::vector<int>{3}));
+    assertDpAndExhaustiveMatch(g, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 7: Unreachable destinations skipped\n";
+}
+
+void testExhaustiveExactCapacityBoundaries() {
+    const Graph city = buildStarterCityGraph();
+    // Travel time 0->1 is 4, 0->2 is 5.
+    const CourierState courier{0, 0, 12, 9, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 30, 50, 2, 4), // timeCost=6, energy=4
+        makeReq(2, 2, 40, 50, 1, 5), // timeCost=6, energy=5 -> sum time=12==T, energy=9==B
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(city, courier, requests);
+    assert(ex.validInput);
+    assert(ex.maximumReward == 70);
+    assert(ex.totalEstimatedTime == 12);
+    assert(ex.totalEstimatedEnergy == 9);
+    assert((ex.selectedRequestIds == std::vector<int>{1, 2}));
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 8: Exact time and energy boundaries\n";
+}
+
+void testExhaustiveZeroCostAndZeroReward() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 10, 10, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 0, 0, 20, 0, 0),  // zero-cost zero-reward (must be excluded)
+        makeReq(2, 0, 15, 20, 0, 0), // zero-cost positive-reward (must be included)
+        makeReq(3, 1, 0, 20, 1, 1),  // positive-cost zero-reward (must be excluded)
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(city, courier, requests);
+    assert(ex.validInput);
+    assert(ex.maximumReward == 15);
+    assert((ex.selectedRequestIds == std::vector<int>{2}));
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 9: Zero-cost and zero-reward requests\n";
+}
+
+void testExhaustiveEqualRewardTieBreaking() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 10, 10, 0};
+    // Input intentionally unsorted by ID to verify ID-ascending normalization.
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(30, 1, 50, 40, 2, 4), // timeCost=6
+        makeReq(10, 1, 50, 40, 2, 4), // timeCost=6 (smaller ID wins tie)
+        makeReq(20, 1, 25, 40, 1, 2), // timeCost=5
+        makeReq(5, 1, 25, 40, 1, 2),  // timeCost=5 ({5,20} has smaller mask than {10} or {30})
+    };
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 10: Equal-reward tie-breaking\n";
+}
+
+void testExhaustiveLargeLongLongRewards() {
+    Graph g(2);
+    assert(g.addRoad(0, 1, 2, 1));
+    const int intMax = std::numeric_limits<int>::max();
+    const CourierState courier{0, 0, 10, 10, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, intMax, 30, 1, 2),
+        makeReq(2, 1, intMax, 30, 1, 2),
+        makeReq(3, 1, intMax, 30, 1, 2),
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(g, courier, requests);
+    assert(ex.validInput);
+    assert(ex.maximumReward == 3LL * static_cast<long long>(intMax));
+    assert((ex.selectedRequestIds == std::vector<int>{1, 2, 3}));
+    assertDpAndExhaustiveMatch(g, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 11: Large long long rewards\n";
+}
+
+void testExhaustiveLargeServiceTimeAndCostSafety() {
+    Graph g(2);
+    assert(g.addRoad(0, 1, 3, 1));
+    const int intMax = std::numeric_limits<int>::max();
+    const CourierState courier{0, 0, intMax, intMax, 0};
+    // Two items whose individual timeCost <= INT_MAX, but sum exceeds INT_MAX.
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(1, 1, 100, 30, intMax - 5, intMax - 1),
+        makeReq(2, 1, 100, 30, intMax - 5, intMax - 1),
+        makeReq(3, 1, 50, 30, intMax, 1), // travelTime(3) + INT_MAX overflows int -> skipped safely
+    };
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(g, courier, requests);
+    assert(ex.validInput);
+    assert(ex.eligibleCount == 2);
+    assert(ex.maximumReward == 100);
+    assert((ex.selectedRequestIds == std::vector<int>{1}));
+    std::cout << "[PASS] ExhaustiveSubset Test 12: Large serviceTime & cost accumulation safety\n";
+}
+
+void testExhaustiveCandidateLimitExceeded() {
+    Graph g(2);
+    assert(g.addRoad(0, 1, 1, 1));
+    const CourierState courier{0, 0, 100, 100, 0};
+    std::vector<DeliveryRequest> requests;
+    for (int i = 1; i <= 23; ++i) {
+        requests.push_back(makeReq(i, 1, 10, 50, 1, 1));
+    }
+    const ExhaustiveSubsetResult ex = selectCandidateSubsetExhaustive(g, courier, requests);
+    assert(!ex.validInput);
+    assert(ex.eligibleCount == 23);
+    assert(ex.subsetsEvaluated == 0);
+    std::cout << "[PASS] ExhaustiveSubset Test 13: Candidate limit (>22) rejected safely\n";
+}
+
+void testDpVsExhaustiveFullEquivalence() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 25, 20, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(8, 1, 35, 40, 2, 5),
+        makeReq(2, 2, 42, 40, 1, 4),
+        makeReq(5, 3, 55, 40, 1, 6),
+        makeReq(1, 4, 48, 40, 0, 5),
+        makeReq(9, 5, 70, 40, 1, 8),
+        makeReq(3, 1, 20, 40, 1, 3),
+        makeReq(6, 2, 30, 40, 2, 4),
+        makeReq(4, 3, 40, 40, 1, 5),
+    };
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 14: DP vs Exhaustive full-result equivalence\n";
+}
+
+void testDpVsExhaustiveTieHeavyDataset() {
+    const Graph city = buildStarterCityGraph();
+    const CourierState courier{0, 0, 20, 16, 0};
+    const std::vector<DeliveryRequest> requests = {
+        makeReq(12, 1, 30, 50, 1, 3),
+        makeReq(3, 1, 30, 50, 1, 3),
+        makeReq(7, 2, 30, 50, 0, 3),
+        makeReq(1, 2, 30, 50, 0, 3),
+        makeReq(9, 1, 60, 50, 6, 6),
+        makeReq(4, 2, 60, 50, 5, 6),
+        makeReq(2, 1, 0, 50, 0, 0),
+        makeReq(15, 2, 30, 50, 1, 4),
+    };
+    assertDpAndExhaustiveMatch(city, courier, requests);
+    std::cout << "[PASS] ExhaustiveSubset Test 15: Tie-heavy dataset equivalence\n";
+}
+
+void testDpVsExhaustiveDeterministicRandom() {
+    const Graph city = buildStarterCityGraph();
+    std::mt19937 rng(42);
+    std::uniform_int_distribution<int> destDist(0, 5);
+    std::uniform_int_distribution<int> rewardDist(5, 80);
+    std::uniform_int_distribution<int> svcDist(0, 4);
+    std::uniform_int_distribution<int> energyDist(1, 8);
+
+    for (int trial = 0; trial < 5; ++trial) {
+        std::vector<DeliveryRequest> requests;
+        for (int i = 1; i <= 14; ++i) {
+            requests.push_back(makeReq(
+                i * 3 + trial,
+                destDist(rng),
+                rewardDist(rng),
+                100,
+                svcDist(rng),
+                energyDist(rng)
+            ));
+        }
+        const CourierState courier{0, 0, 24 + trial * 2, 20 + trial * 2, 0};
+        assertDpAndExhaustiveMatch(city, courier, requests);
+    }
+    std::cout << "[PASS] ExhaustiveSubset Test 16: Deterministic randomized equivalence\n";
+}
+
 } // namespace
 
 int main() {
@@ -1977,6 +2251,23 @@ int main() {
     testInsertionSortInputUnchanged();
     testInsertionSortEquivalenceLargeBatch();
 
-    std::cout << "\nAll 99 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort) passed.\n";
+    testExhaustiveEmptyRequests();
+    testExhaustiveSingleRequest();
+    testExhaustiveInvalidNegativeBudgets();
+    testExhaustiveDuplicateIds();
+    testExhaustiveNegativeCosts();
+    testExhaustiveInvalidSourceNode();
+    testExhaustiveUnreachableDestinations();
+    testExhaustiveExactCapacityBoundaries();
+    testExhaustiveZeroCostAndZeroReward();
+    testExhaustiveEqualRewardTieBreaking();
+    testExhaustiveLargeLongLongRewards();
+    testExhaustiveLargeServiceTimeAndCostSafety();
+    testExhaustiveCandidateLimitExceeded();
+    testDpVsExhaustiveFullEquivalence();
+    testDpVsExhaustiveTieHeavyDataset();
+    testDpVsExhaustiveDeterministicRandom();
+
+    std::cout << "\nAll 115 C++ unit tests (10 Graph/Dijkstra + 11 MergeSort + 12 Greedy + 16 DP + 20 Backtracking + 10 JsonAdapter + 10 JsonRoute + 10 InsertionSort + 16 ExhaustiveSubset) passed.\n";
     return 0;
 }
