@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import { env } from '../config/env';
-import { AppError } from '../types/game';
+import { AppError, CppRouteRequest, CppRouteResponse, RoadEdge } from '../types/game';
 
 export function isCppEngineAvailable(): boolean {
     return fs.existsSync(env.cppEngine.executablePath);
@@ -96,4 +96,21 @@ export async function invokeCppEngine<TResponse>(payload: unknown): Promise<TRes
         child.stdin.write(JSON.stringify(payload));
         child.stdin.end();
     });
+}
+
+export async function requestRoute(params: {
+    nodeCount: number;
+    sourceNode: number;
+    destinationNode: number;
+    roads: RoadEdge[];
+}): Promise<CppRouteResponse> {
+    const payload: CppRouteRequest = {
+        command: 'route',
+        nodeCount: params.nodeCount,
+        sourceNode: params.sourceNode,
+        destinationNode: params.destinationNode,
+        roads: params.roads,
+    };
+
+    return invokeCppEngine<CppRouteResponse>(payload);
 }

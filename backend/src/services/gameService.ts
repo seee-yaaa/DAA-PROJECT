@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { getCityMap, getInitialBudgets } from '../models/cityMaps';
 import { AppError, Difficulty, GameSession } from '../types/game';
-import { invokeCppEngine, isCppEngineAvailable } from './cppEngineService';
+import { invokeCppEngine, isCppEngineAvailable, requestRoute } from './cppEngineService';
 import { findGameById, saveNewGame, updateGameState } from './gameRepository';
 
 export async function createGame(
@@ -64,6 +64,7 @@ export async function analyzeGame(gameId: string): Promise<unknown> {
 
     return invokeCppEngine({
         command: 'analyze',
+        nodeCount: session.nodes.length,
         gameState: {
             currentNode: session.currentNode,
             currentTime: session.currentTime,
@@ -120,18 +121,58 @@ export async function acceptDelivery(
             `Delivery request ${requestId} has already passed its deadline.`
         );
     }
-    if (delivery.estimatedEnergy > session.remainingBattery) {
+
+    const route = await requestRoute({
+        nodeCount: session.nodes.length,
+        sourceNode: session.currentNode,
+        destinationNode: delivery.destinationNode,
+        roads: session.roads,
+    });
+
+    if (!route.reachable) {
+        throw new AppError(
+            409,
+            'NO_ROUTE',
+            `No open route exists from node ${session.currentNode} to node ${delivery.destinationNode}.`
+        );
+    }
+
+    const stepTime = route.travelTime + delivery.serviceTime;
+    const totalEnergy = route.energyCost + delivery.estimatedEnergy;
+
+    if (stepTime > session.remainingTime) {
+        throw new AppError(
+            409,
+            'INSUFFICIENT_TIME',
+            `Delivery requires ${stepTime} min, but only ${session.remainingTime} min remain.`
+        );
+    }
+    if (session.currentTime + stepTime > delivery.deadline) {
+        delivery.status = 'expired';
+        await updateGameState(session, 'DELIVERY_EXPIRED', { requestId });
+        throw new AppError(
+            409,
+            'DEADLINE_MISSED',
+            `Completing delivery ${requestId} at t=${session.currentTime + stepTime} would miss deadline t=${delivery.deadline}.`
+        );
+    }
+    if (totalEnergy > session.remainingBattery) {
         throw new AppError(
             409,
             'INSUFFICIENT_BATTERY',
-            'The selected delivery requires more battery than available.'
+            `Delivery requires ${totalEnergy} battery (${route.energyCost} route + ${delivery.estimatedEnergy} service), but only ${session.remainingBattery} remain.`
         );
     }
 
     delivery.status = 'accepted';
     session.activeRequestId = delivery.id;
 
-    return updateGameState(session, 'DELIVERY_ACCEPTED', { requestId });
+    return updateGameState(session, 'DELIVERY_ACCEPTED', {
+        requestId,
+        routeNodes: route.nodes,
+        travelTime: route.travelTime,
+        routeEnergy: route.energyCost,
+    });
 }
 
 export async function advanceGame(
@@ -169,22 +210,36 @@ export async function advanceGame(
         throw new AppError(404, 'REQUEST_NOT_FOUND', 'Active delivery request was not found.');
     }
 
-    // Simplified step-time fallback until C++ CLI route calculation is wired in.
-    const stepTime = delivery.serviceTime + 4;
-    const energyUsed = delivery.estimatedEnergy;
+    const route = await requestRoute({
+        nodeCount: session.nodes.length,
+        sourceNode: session.currentNode,
+        destinationNode: delivery.destinationNode,
+        roads: session.roads,
+    });
+
+    if (!route.reachable) {
+        throw new AppError(
+            409,
+            'NO_ROUTE',
+            `Active delivery ${delivery.id} is no longer reachable from node ${session.currentNode} due to road conditions.`
+        );
+    }
+
+    const stepTime = route.travelTime + delivery.serviceTime;
+    const energyUsed = route.energyCost + delivery.estimatedEnergy;
 
     if (stepTime > session.remainingTime) {
         throw new AppError(
             409,
             'INSUFFICIENT_TIME',
-            'Not enough shift time remaining to complete this delivery.'
+            `Completing delivery requires ${stepTime} min, but only ${session.remainingTime} min remain.`
         );
     }
     if (energyUsed > session.remainingBattery) {
         throw new AppError(
             409,
             'INSUFFICIENT_BATTERY',
-            'Not enough battery remaining to complete this delivery.'
+            `Completing delivery requires ${energyUsed} battery, but only ${session.remainingBattery} remain.`
         );
     }
 

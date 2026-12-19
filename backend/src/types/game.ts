@@ -58,6 +58,22 @@ export interface RouteResult {
     path: number[];
 }
 
+export interface CppRouteRequest {
+    command: 'route';
+    nodeCount: number;
+    sourceNode: number;
+    destinationNode: number;
+    roads: RoadEdge[];
+}
+
+export interface CppRouteResponse {
+    command: 'route';
+    reachable: boolean;
+    travelTime: number;
+    energyCost: number;
+    nodes: number[];
+}
+
 export type ApiErrorCode =
     | 'GAME_NOT_FOUND'
     | 'GAME_ALREADY_FINISHED'
