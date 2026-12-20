@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
+  BarChart3,
   BatteryCharging,
   Clock,
+  Cpu,
   Navigation,
+  Plus,
   RotateCcw,
   ShieldAlert,
+  Smile,
   Sparkles,
   TrafficCone,
   Zap,
@@ -12,6 +17,23 @@ import {
 import CityMap from './components/CityMap';
 import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
 import { findShortestPath } from './utils/pathfinding';
+import {
+  backtrackDeliverySequence,
+  dpOptimalBatch,
+  greedyNextDelivery,
+  mergeSortDeliveries,
+  runEfficiencyComparison,
+  SegmentTree,
+} from './utils/daaAlgorithms';
+
+const WAVE_POOL = [
+  { nodeId: 0, reward: 20, deadline: 12 },
+  { nodeId: 2, reward: 35, deadline: 15 },
+  { nodeId: 6, reward: 25, deadline: 14 },
+  { nodeId: 8, reward: 20, deadline: 12 },
+  { nodeId: 10, reward: 40, deadline: 18 },
+  { nodeId: 11, reward: 55, deadline: 22 },
+];
 
 export default function App() {
   const [courierNodeId, setCourierNodeId] = useState(4);
@@ -21,12 +43,16 @@ export default function App() {
   const [isMoving, setIsMoving] = useState(false);
 
   const [timeLeft, setTimeLeft] = useState(60);
+  const [elapsedTime, setElapsedTime] = useState(0);
   const [battery, setBattery] = useState(100);
   const [score, setScore] = useState(0);
+  const [satisfaction, setSatisfaction] = useState(100);
 
   const [blockedRoads, setBlockedRoads] = useState(() => new Set());
   const [trafficRoads, setTrafficRoads] = useState(() => new Set());
-  const [interactionMode, setInteractionMode] = useState('route'); // 'route' | 'block' | 'traffic'
+  const [interactionMode, setInteractionMode] = useState('route');
+  const [showCompare, setShowCompare] = useState(false);
+  const [waveCounter, setWaveCounter] = useState(1);
 
   const [deliveries, setDeliveries] = useState(() =>
     INITIAL_DELIVERIES.map((d) => ({ ...d, status: 'pending' }))
@@ -34,6 +60,31 @@ export default function App() {
 
   const animFrameRef = useRef(null);
 
+  useEffect(() => {
+    return () => {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    };
+  }, []);
+
+  // Segment Tree tracking live road-network costs
+  const segmentTreeStats = useMemo(() => {
+    const liveCosts = ROADS.map((r) =>
+      blockedRoads.has(r.id) ? 999 : trafficRoads.has(r.id) ? r.time * 2 : r.time
+    );
+    const tree = new SegmentTree(liveCosts);
+    return {
+      totalCost: tree.queryTotalCost(),
+      maxCost: tree.queryMaxCost(),
+    };
+  }, [blockedRoads, trafficRoads]);
+
+  // Divide & Conquer (Merge Sort) on pending deliveries by deadline
+  const sortedPending = useMemo(() => {
+    const pending = deliveries.filter((d) => d.status === 'pending');
+    return mergeSortDeliveries(pending);
+  }, [deliveries]);
+
+  // Active Dijkstra route
   const activeRoute = useMemo(
     () =>
       findShortestPath(
@@ -47,12 +98,49 @@ export default function App() {
     [courierNodeId, targetNodeId, blockedRoads, trafficRoads]
   );
 
-  // Clean up animation frame on unmount
-  useEffect(() => {
-    return () => {
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-    };
-  }, []);
+  // DAA Advisors: Greedy, DP, and Backtracking
+  const advisor = useMemo(() => {
+    const greedy = greedyNextDelivery(
+      NODES,
+      ROADS,
+      courierNodeId,
+      sortedPending,
+      timeLeft,
+      battery,
+      blockedRoads,
+      trafficRoads
+    );
+    const dp = dpOptimalBatch(
+      NODES,
+      ROADS,
+      courierNodeId,
+      sortedPending,
+      timeLeft,
+      blockedRoads,
+      trafficRoads
+    );
+    const backtracking = backtrackDeliverySequence(
+      NODES,
+      ROADS,
+      courierNodeId,
+      sortedPending,
+      timeLeft,
+      battery,
+      blockedRoads,
+      trafficRoads
+    );
+    const benchmark = runEfficiencyComparison(
+      NODES,
+      ROADS,
+      courierNodeId,
+      sortedPending,
+      timeLeft,
+      battery,
+      blockedRoads,
+      trafficRoads
+    );
+    return { greedy, dp, backtracking, benchmark };
+  }, [courierNodeId, sortedPending, timeLeft, battery, blockedRoads, trafficRoads]);
 
   const handleRoadClick = (roadId) => {
     if (isMoving) return;
@@ -72,7 +160,6 @@ export default function App() {
       return;
     }
 
-    // Default ('route' or 'block'): toggle blocked road
     setBlockedRoads((prev) => {
       const next = new Set(prev);
       if (next.has(roadId)) next.delete(roadId);
@@ -97,7 +184,7 @@ export default function App() {
 
     const pathNodes = activeRoute.path.map((id) => NODES.find((n) => n.id === id));
     const segmentCount = pathNodes.length - 1;
-    const durationPerSegment = 420; // ms
+    const durationPerSegment = 380;
     const totalDuration = segmentCount * durationPerSegment;
     const startTime = performance.now();
 
@@ -109,8 +196,6 @@ export default function App() {
       const exactSegment = progress * segmentCount;
       const segIndex = Math.min(Math.floor(exactSegment), segmentCount - 1);
       const segT = exactSegment - segIndex;
-
-      // Smooth ease-in-out per segment
       const easedT = segT < 0.5 ? 2 * segT * segT : 1 - Math.pow(-2 * segT + 2, 2) / 2;
 
       const from = pathNodes[segIndex];
@@ -126,30 +211,78 @@ export default function App() {
         animFrameRef.current = requestAnimationFrame(step);
       } else {
         const destNode = pathNodes[pathNodes.length - 1];
+        const tripTime = activeRoute.totalTime;
+        const newElapsed = elapsedTime + tripTime;
+
         setCourierNodeId(destNode.id);
         setCourierPos({ x: destNode.x, y: destNode.y });
-        setTimeLeft((t) => Math.max(0, t - activeRoute.totalTime));
+        setTimeLeft((t) => Math.max(0, t - tripTime));
+        setElapsedTime(newElapsed);
         setBattery((b) => {
           const remaining = Math.max(0, b - activeRoute.totalBattery);
           return destNode.type === 'charger' ? Math.min(100, remaining + 50) : remaining;
         });
 
-        // Complete delivery if one is at destNode
+        // Hash Map style O(1) delivery status update & deadline expiration check
+        let expiredCount = 0;
         setDeliveries((prev) =>
           prev.map((d) => {
-            if (d.nodeId === destNode.id && d.status === 'pending') {
-              setScore((s) => s + d.reward);
-              return { ...d, status: 'delivered' };
+            if (d.status !== 'pending') return d;
+            const remainingDeadline = d.deadline - tripTime;
+            if (d.nodeId === destNode.id) {
+              if (remainingDeadline >= 0) {
+                setScore((s) => s + d.reward);
+                return { ...d, status: 'delivered', deadline: Math.max(0, remainingDeadline) };
+              }
+              expiredCount++;
+              return { ...d, status: 'expired', deadline: 0 };
             }
-            return d;
+            if (remainingDeadline <= 0) {
+              expiredCount++;
+              return { ...d, status: 'expired', deadline: 0 };
+            }
+            return { ...d, deadline: remainingDeadline };
           })
         );
+
+        if (expiredCount > 0) {
+          setSatisfaction((sat) => Math.max(0, sat - expiredCount * 15));
+        }
 
         setIsMoving(false);
       }
     };
 
     animFrameRef.current = requestAnimationFrame(step);
+  };
+
+  const handleSpawnWave = () => {
+    const letters = 'DEFGHIJKLMNOPQRSTUVWXYZ';
+    const nextLetter = letters[(waveCounter - 1) % letters.length] || `W${waveCounter}`;
+    const template = WAVE_POOL[(waveCounter - 1) % WAVE_POOL.length];
+    const nextTemplate = WAVE_POOL[waveCounter % WAVE_POOL.length];
+
+    const newOrders = [
+      {
+        id: nextLetter,
+        nodeId: template.nodeId,
+        label: `Order ${nextLetter}`,
+        reward: template.reward,
+        deadline: template.deadline,
+        status: 'pending',
+      },
+      {
+        id: `${nextLetter}2`,
+        nodeId: nextTemplate.nodeId,
+        label: `Order ${nextLetter}2`,
+        reward: nextTemplate.reward,
+        deadline: nextTemplate.deadline,
+        status: 'pending',
+      },
+    ];
+
+    setDeliveries((prev) => [...prev, ...newOrders]);
+    setWaveCounter((w) => w + 1);
   };
 
   const handleReset = () => {
@@ -160,8 +293,11 @@ export default function App() {
     setCourierAngle(0);
     setTargetNodeId(1);
     setTimeLeft(60);
+    setElapsedTime(0);
     setBattery(100);
     setScore(0);
+    setSatisfaction(100);
+    setWaveCounter(1);
     setBlockedRoads(new Set());
     setTrafficRoads(new Set());
     setDeliveries(INITIAL_DELIVERIES.map((d) => ({ ...d, status: 'pending' })));
@@ -185,7 +321,7 @@ export default function App() {
           </div>
           <div>
             <h1>Clockwork Courier</h1>
-            <p className="subtitle">Smart City Delivery Optimization · City Map</p>
+            <p className="subtitle">Smart City Delivery Optimization · DAA Engine</p>
           </div>
         </div>
 
@@ -211,6 +347,14 @@ export default function App() {
             <div>
               <span className="stat-label">Score</span>
               <span className="stat-value">{score} pts</span>
+            </div>
+          </div>
+
+          <div className="stat-pill">
+            <Smile size={16} className="stat-icon primary" />
+            <div>
+              <span className="stat-label">Satisfaction</span>
+              <span className="stat-value">{satisfaction}%</span>
             </div>
           </div>
 
@@ -275,11 +419,12 @@ export default function App() {
           />
         </section>
 
-        {/* Right: Route Preview & Delivery Queue */}
+        {/* Right: Route Preview, DAA Advisor & Delivery Queue */}
         <aside className="side-panel">
+          {/* Selected Route Card */}
           <div className="card">
             <div className="card-header">
-              <h2>Selected Route</h2>
+              <h2>Selected Route (Dijkstra)</h2>
               <span className="badge-node">
                 {NODES[courierNodeId].short} → {targetNode?.short}
               </span>
@@ -326,16 +471,128 @@ export default function App() {
             )}
           </div>
 
+          {/* DAA Algorithm Advisor Card */}
           <div className="card">
             <div className="card-header">
-              <h2>Active Deliveries</h2>
-              <span className="badge-count">
-                {deliveries.filter((d) => d.status === 'pending').length} pending
-              </span>
+              <h2>
+                <Cpu size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+                DAA Algorithm Advisor
+              </h2>
+              <button
+                className="btn-link"
+                onClick={() => setShowCompare((s) => !s)}
+              >
+                <BarChart3 size={13} /> {showCompare ? 'Hide' : 'Compare'}
+              </button>
+            </div>
+
+            <div className="advisor-grid">
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag greedy">Greedy</span>
+                  <span className="algo-desc">
+                    {advisor.greedy
+                      ? `Order ${advisor.greedy.delivery.id} (${advisor.greedy.route.totalTime}m)`
+                      : 'No feasible pick'}
+                  </span>
+                </div>
+                {advisor.greedy && (
+                  <button
+                    className="btn-mini"
+                    onClick={() => setTargetNodeId(advisor.greedy.delivery.nodeId)}
+                  >
+                    Select
+                  </button>
+                )}
+              </div>
+
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag dp">DP O(nT)</span>
+                  <span className="algo-desc">
+                    Max {advisor.dp.maxReward} pts ({advisor.dp.chosenIds.join(', ') || 'None'})
+                  </span>
+                </div>
+              </div>
+
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag bt">Backtrack</span>
+                  <span className="algo-desc">
+                    {advisor.backtracking.sequence.length > 0
+                      ? `${advisor.backtracking.sequence.map((d) => d.id).join(' → ')} (${advisor.backtracking.bestReward} pts)`
+                      : 'No valid sequence'}
+                  </span>
+                </div>
+                {advisor.backtracking.sequence.length > 0 && (
+                  <button
+                    className="btn-mini"
+                    onClick={() => setTargetNodeId(advisor.backtracking.sequence[0].nodeId)}
+                  >
+                    Next
+                  </button>
+                )}
+              </div>
+
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag seg">SegTree</span>
+                  <span className="algo-desc">
+                    <Activity size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                    Max edge: {segmentTreeStats.maxCost >= 999 ? 'Blocked' : `${segmentTreeStats.maxCost}m`}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {showCompare && (
+              <div className="compare-box">
+                <div className="compare-title">Faster vs. Slower Approaches</div>
+                <table className="compare-table">
+                  <thead>
+                    <tr>
+                      <th>Task</th>
+                      <th>DAA (Fast)</th>
+                      <th>Naive (Slow)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Batch Max</td>
+                      <td>
+                        DP {advisor.benchmark.dp.reward}pt ({advisor.benchmark.dp.timeMs}ms)
+                      </td>
+                      <td>
+                        Brute {advisor.benchmark.bruteForce.reward}pt ({advisor.benchmark.bruteForce.timeMs}ms)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Urgent Pick</td>
+                      <td>Min-Heap {advisor.benchmark.heap.complexity}</td>
+                      <td>Re-sort {advisor.benchmark.resort.complexity}</td>
+                    </tr>
+                    <tr>
+                      <td>Sequence</td>
+                      <td>BT {advisor.benchmark.backtracking.reward}pt</td>
+                      <td>FCFS {advisor.benchmark.fcfs.reward}pt</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Active Deliveries (Merge Sorted by Deadline) */}
+          <div className="card">
+            <div className="card-header">
+              <h2>Deliveries (Merge Sort)</h2>
+              <button className="btn-mini" onClick={handleSpawnWave} disabled={isMoving}>
+                <Plus size={12} /> Wave
+              </button>
             </div>
 
             <div className="delivery-list">
-              {deliveries.map((d) => {
+              {sortedPending.map((d) => {
                 const node = NODES[d.nodeId];
                 const routeToOrder = findShortestPath(
                   NODES,
@@ -350,11 +607,9 @@ export default function App() {
                 return (
                   <button
                     key={d.id}
-                    className={`delivery-item ${isSelected ? 'selected' : ''} ${
-                      d.status === 'delivered' ? 'done' : ''
-                    }`}
-                    onClick={() => d.status === 'pending' && setTargetNodeId(d.nodeId)}
-                    disabled={d.status === 'delivered' || isMoving}
+                    className={`delivery-item ${isSelected ? 'selected' : ''}`}
+                    onClick={() => setTargetNodeId(d.nodeId)}
+                    disabled={isMoving}
                   >
                     <div className="delivery-left">
                       <span className="order-badge">{d.id}</span>
@@ -368,13 +623,17 @@ export default function App() {
                     </div>
                     <div className="delivery-right">
                       <span className="reward-tag">+{d.reward} pts</span>
-                      <span className="status-tag">
-                        {d.status === 'delivered' ? 'Delivered' : 'Select'}
-                      </span>
+                      <span className="status-tag">Select</span>
                     </div>
                   </button>
                 );
               })}
+
+              {sortedPending.length === 0 && (
+                <div className="empty-deliveries">
+                  All deliveries cleared! Click <strong>+ Wave</strong> to spawn new orders.
+                </div>
+              )}
             </div>
           </div>
         </aside>

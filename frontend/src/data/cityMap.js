@@ -145,7 +145,7 @@ export const DISTRICT_LABELS = [
 ];
 
 export const INITIAL_DELIVERIES = [
-  { id: 'A', nodeId: 1, label: 'Order A', reward: 10, deadline: 5 },
-  { id: 'B', nodeId: 3, label: 'Order B', reward: 50, deadline: 20 },
-  { id: 'C', nodeId: 9, label: 'Order C', reward: 30, deadline: 10 },
+  { id: 'A', nodeId: 1, label: 'Order A', reward: 15, deadline: 8 },
+  { id: 'B', nodeId: 3, label: 'Order B', reward: 50, deadline: 25 },
+  { id: 'C', nodeId: 9, label: 'Order C', reward: 30, deadline: 16 },
 ];
