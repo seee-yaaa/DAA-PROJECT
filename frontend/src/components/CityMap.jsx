@@ -327,16 +327,16 @@ export default function CityMap({
 
                 {/* Active Route Glow & Flow */}
                 {!isBlocked && isActive && (
-                  <g filter="url(#route-glow)">
+                  <g>
                     <line
                       x1={from.x}
                       y1={from.y}
                       x2={to.x}
                       y2={to.y}
                       stroke={PALETTE.primary}
-                      strokeWidth="7"
+                      strokeWidth="10"
                       strokeLinecap="round"
-                      opacity="0.26"
+                      opacity="0.25"
                     />
                     <line
                       x1={from.x}
@@ -344,7 +344,7 @@ export default function CityMap({
                       x2={to.x}
                       y2={to.y}
                       stroke={PALETTE.primary}
-                      strokeWidth="3.8"
+                      strokeWidth="4.5"
                       strokeDasharray="10 8"
                       strokeLinecap="round"
                       className="route-flow"
