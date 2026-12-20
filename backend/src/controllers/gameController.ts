@@ -53,7 +53,8 @@ export async function acceptDeliveryRequest(
     next: NextFunction
 ): Promise<void> {
     try {
-        const requestId = Number(req.body?.requestId);
+        const requestId =
+            typeof req.body?.requestId === 'number' ? req.body.requestId : NaN;
         const session = await gameService.acceptDelivery(
             paramString(req.params.gameId),
             requestId
@@ -87,11 +88,15 @@ export async function applyRoadEvent(
     next: NextFunction
 ): Promise<void> {
     try {
-        const from = Number(req.body?.from);
-        const to = Number(req.body?.to);
+        const from = typeof req.body?.from === 'number' ? req.body.from : NaN;
+        const to = typeof req.body?.to === 'number' ? req.body.to : NaN;
         const open = req.body?.open as boolean;
         const travelTime =
-            req.body?.travelTime !== undefined ? Number(req.body.travelTime) : undefined;
+            req.body?.travelTime !== undefined
+                ? typeof req.body.travelTime === 'number'
+                    ? req.body.travelTime
+                    : NaN
+                : undefined;
 
         const session = await gameService.applyRoadEvent(
             paramString(req.params.gameId),

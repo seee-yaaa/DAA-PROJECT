@@ -290,4 +290,155 @@ describe('Clockwork Courier Backend API & C++ Route Integration', () => {
             env.cppEngine.executablePath = originalPath;
         }
     });
+
+    it('13. Rejects invalid road-event & accept types, handles reverse-direction road updates, and blocks finished games', async () => {
+        const game = await createIsolatedGame('normal');
+
+        const badAccept = await apiJson(`/api/game/${game.gameId}/deliveries/accept`, {
+            method: 'POST',
+            body: JSON.stringify({ requestId: true }),
+        });
+        assert.equal(badAccept.status, 400);
+        assert.equal(badAccept.body.error.code, 'INVALID_INPUT');
+
+        const badFrom = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: null, to: 1, open: false }),
+        });
+        assert.equal(badFrom.status, 400);
+        assert.equal(badFrom.body.error.code, 'INVALID_INPUT');
+
+        const badTo = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 0, to: true, open: false }),
+        });
+        assert.equal(badTo.status, 400);
+        assert.equal(badTo.body.error.code, 'INVALID_INPUT');
+
+        const badTravelTime = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 0, to: 1, open: true, travelTime: null }),
+        });
+        assert.equal(badTravelTime.status, 400);
+        assert.equal(badTravelTime.body.error.code, 'INVALID_INPUT');
+
+        const outOfRange = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 99, to: 0, open: false }),
+        });
+        assert.equal(outOfRange.status, 404);
+        assert.equal(outOfRange.body.error.code, 'ROAD_NOT_FOUND');
+
+        const missingRoad = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 0, to: 7, open: false }),
+        });
+        assert.equal(missingRoad.status, 404);
+        assert.equal(missingRoad.body.error.code, 'ROAD_NOT_FOUND');
+
+        // Reverse-direction update (5, 3) updates undirected road (3, 5).
+        const revClose = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 5, to: 3, open: false }),
+        });
+        assert.equal(revClose.status, 200);
+        assert.equal(
+            revClose.body.roads.find((r) => r.from === 3 && r.to === 5).open,
+            false
+        );
+
+        const endRes = await apiJson(`/api/game/${game.gameId}/advance`, {
+            method: 'POST',
+            body: JSON.stringify({ action: 'end_shift' }),
+        });
+        assert.equal(endRes.status, 200);
+
+        const afterFinish = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 3, to: 5, open: true }),
+        });
+        assert.equal(afterFinish.status, 409);
+        assert.equal(afterFinish.body.error.code, 'GAME_ALREADY_FINISHED');
+    });
+
+    it('14. Re-analyzing after road closure and restoration updates C++ route', async () => {
+        const game = await createIsolatedGame('normal');
+
+        const initial = await apiJson(`/api/game/${game.gameId}/analyze`, {
+            method: 'POST',
+        });
+        assert.equal(initial.status, 200);
+        assert.equal(initial.body.greedyRecommendation.requestId, 4);
+        assert.deepEqual(initial.body.route.nodes, [0, 1, 3, 5, 7]);
+        assert.equal(initial.body.route.travelTime, 17);
+
+        // Close (5, 7) and re-analyze.
+        const closeRes = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 5, to: 7, open: false }),
+        });
+        assert.equal(closeRes.status, 200);
+
+        const detour = await apiJson(`/api/game/${game.gameId}/analyze`, {
+            method: 'POST',
+        });
+        assert.equal(detour.status, 200);
+        assert.equal(detour.body.route.reachable, true);
+        assert.notDeepEqual(detour.body.route.nodes, [0, 1, 3, 5, 7]);
+        for (let i = 0; i + 1 < detour.body.route.nodes.length; i += 1) {
+            const u = detour.body.route.nodes[i];
+            const v = detour.body.route.nodes[i + 1];
+            assert.equal((u === 5 && v === 7) || (u === 7 && v === 5), false);
+        }
+
+        // Restore (5, 7) and verify original route returns.
+        const restoreRes = await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 5, to: 7, open: true }),
+        });
+        assert.equal(restoreRes.status, 200);
+
+        const restored = await apiJson(`/api/game/${game.gameId}/analyze`, {
+            method: 'POST',
+        });
+        assert.equal(restored.status, 200);
+        assert.equal(restored.body.greedyRecommendation.requestId, 4);
+        assert.deepEqual(restored.body.route.nodes, [0, 1, 3, 5, 7]);
+        assert.equal(restored.body.route.travelTime, 17);
+    });
+
+    it('15. Post-acceptance detour causing deadline miss expires delivery with zero reward', async () => {
+        const game = await createIsolatedGame('normal');
+
+        // Accept Request #1 (dest=3, deadline=15, serviceTime=2, reward=35).
+        const acc = await apiJson(`/api/game/${game.gameId}/deliveries/accept`, {
+            method: 'POST',
+            body: JSON.stringify({ requestId: 1 }),
+        });
+        assert.equal(acc.status, 200);
+
+        // Close (1, 3) and (3, 4) -> detour 0->2->4->6->5->3 takes 22 travel + 2 service = 24 > 15.
+        await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 1, to: 3, open: false }),
+        });
+        await apiJson(`/api/game/${game.gameId}/road-event`, {
+            method: 'POST',
+            body: JSON.stringify({ from: 3, to: 4, open: false }),
+        });
+
+        const adv = await apiJson(`/api/game/${game.gameId}/advance`, {
+            method: 'POST',
+            body: JSON.stringify({ action: 'complete_current_delivery' }),
+        });
+        assert.equal(adv.status, 200);
+        assert.equal(adv.body.currentNode, 3);
+        assert.equal(adv.body.currentTime, 24);
+        assert.equal(adv.body.remainingTime, 36);
+        assert.equal(adv.body.score, 0);
+        assert.equal(adv.body.activeRequestId, null);
+
+        const req1 = adv.body.deliveries.find((d) => d.id === 1);
+        assert.equal(req1.status, 'expired');
+    });
 });
