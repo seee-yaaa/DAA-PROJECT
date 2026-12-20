@@ -9,14 +9,26 @@ The player operates a courier across the weighted road network of Chronopolis, m
 
 | Component | Status | Notes |
 |---|---|---|
-| C++ Core Models, City Graph & Dijkstra (Policy A) | Implemented & Unit-Tested | 10 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Merge Sort (Divide & Conquer) | Implemented & Unit-Tested | 11 passing unit tests in `engine/tests/test_main.cpp` |
+| C++ Core Models, City Graph & Dijkstra (Policy A) | Implemented & Unit-Tested | 10 Graph/Dijkstra + 14 Linear-Scan equivalence tests in `engine/tests/test_main.cpp` |
+| C++ Merge Sort (Divide & Conquer) | Implemented & Benchmarked | 11 MergeSort + 10 InsertionSort tests; benchmarked in `benchmark_sorting.cpp` |
 | C++ Greedy Next-Delivery Recommendation | Implemented & Unit-Tested | 12 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Dynamic Programming (2-Resource 0/1 Knapsack) | Implemented & Unit-Tested | 16 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ Backtracking Sequence Search | Implemented & Unit-Tested | 20 passing unit tests in `engine/tests/test_main.cpp` |
-| C++ JSON CLI Adapter (`clockwork_engine.exe`) | Planned (Next Step) | Not yet implemented; `/api/game/:gameId/analyze` returns `503 ENGINE_NOT_READY` |
-| Node.js + Express + TypeScript + MySQL Backend | Implemented | REST API with MySQL persistence + in-memory fallback |
-| React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) |
+| C++ Dynamic Programming (2-Resource 0/1 Knapsack) | Implemented & Benchmarked | 16 DP + 16 ExhaustiveSubset tests; benchmarked in `benchmark_dp.cpp` |
+| C++ Backtracking Sequence Search | Implemented & Benchmarked | 20 Backtracking + 14 UnprunedBacktracking tests; benchmarked in `benchmark_backtracking.cpp` |
+| C++ JSON CLI Adapter (`clockwork_engine.exe`) | Implemented & Integrated | `"analyze"` & `"route"` commands (`nlohmann/json` v3.11.3); 20 tests |
+| Node.js + Express + TypeScript + MySQL Backend | Implemented & Tested | 8 REST endpoints with MySQL + memory fallback; 12 API tests (`npm test`) |
+| React + Vite + Redux Toolkit + React Router Frontend | Implemented | All 5 screens (`/` , `/setup`, `/play`, `/insights`, `/results`) with live API & demo fallback |
+
+> **Total Verified Automated Tests:** **143 C++ unit tests** + **12 Backend API integration tests**.
+
+---
+
+## Documentation Index
+
+- [Algorithms, Complexity & Benchmarks](docs/algorithms-and-benchmarks.md) — Pseudocode, complexity tables, and all 4 empirical `-O2` benchmark comparisons
+- [System Architecture, API & Frontend](docs/architecture-and-api.md) — Mermaid diagrams, Express endpoints, persistence, React UI & deployment status
+- [DAA Project Report, PPT Outline & Demo Script](docs/project-report.md) — Academic report, SDG mapping, 20-slide outline & 2–3 min live demo script
+- [C++ JSON CLI Protocol](docs/json-protocol.md) — `stdin`/`stdout` schema for `"analyze"` and `"route"`
+- [Graph & Dijkstra (Policy A) Notes](docs/graph-and-dijkstra.md) — Adjacency list & shortest-path specification
 
 ---
 
@@ -33,12 +45,14 @@ The player operates a courier across the weighted road network of Chronopolis, m
 ```text
 DAA_Pro/
 ├── engine/
-│   ├── include/          # C++ headers (DeliveryRequest, GameState, Graph, Dijkstra)
-│   ├── src/              # C++ implementations (Graph.cpp, Dijkstra.cpp)
-│   └── tests/            # C++ unit tests (test_main.cpp)
+│   ├── include/          # C++ headers (algorithms, baselines, Graph, Dijkstra, JsonAdapter)
+│   ├── src/              # C++ implementations, main.cpp CLI, and 4 benchmark_*.cpp programs
+│   ├── tests/            # C++ unit & equivalence tests (test_main.cpp — 143 tests)
+│   └── third_party/      # Vendored nlohmann/json v3.11.3
 ├── backend/
 │   ├── sql/              # MySQL schema (schema.sql)
 │   ├── src/              # TypeScript Express API (config, models, services, controllers, routes)
+│   ├── tests/            # Express API & C++ route integration tests (api.test.js — 12 tests)
 │   ├── .env.example      # Environment variable template
 │   ├── package.json
 │   └── tsconfig.json
@@ -50,7 +64,11 @@ DAA_Pro/
 │   ├── package.json
 │   └── vite.config.js
 └── docs/
+    ├── algorithms-and-benchmarks.md
+    ├── architecture-and-api.md
     ├── graph-and-dijkstra.md
+    ├── json-protocol.md
+    ├── project-report.md
     └── screenshots/
 ```
 
@@ -58,10 +76,23 @@ DAA_Pro/
 
 ## Setup & Execution (Windows PowerShell)
 
-### 1. C++ Engine Unit Tests (Graph, Dijkstra, Merge Sort, Greedy, DP & Backtracking)
+### 1. C++ Engine Unit Tests (143 Tests) & CLI Binary
 ```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/src/Backtracking.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
+g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include -I engine/third_party engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/DijkstraLinearScan.cpp engine/src/MergeSort.cpp engine/src/InsertionSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/src/ExhaustiveSubset.cpp engine/src/Backtracking.cpp engine/src/UnprunedBacktracking.cpp engine/src/JsonAdapter.cpp engine/tests/test_main.cpp -o engine/tests/run_tests.exe
 .\engine\tests\run_tests.exe
+```
+
+Build the JSON CLI binary (`engine/build/clockwork_engine.exe`) used by the Express backend:
+```powershell
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I engine/include -I engine/third_party engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/MergeSort.cpp engine/src/Greedy.cpp engine/src/DynamicProgramming.cpp engine/src/Backtracking.cpp engine/src/JsonAdapter.cpp engine/src/main.cpp -o engine/build/clockwork_engine.exe
+```
+
+### 1B. C++ Empirical Benchmarks (`-O2`)
+```powershell
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/MergeSort.cpp engine/src/InsertionSort.cpp engine/src/benchmark_sorting.cpp -o engine/build/benchmark_sorting.exe
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/DynamicProgramming.cpp engine/src/ExhaustiveSubset.cpp engine/src/benchmark_dp.cpp -o engine/build/benchmark_dp.exe
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/Backtracking.cpp engine/src/UnprunedBacktracking.cpp engine/src/benchmark_backtracking.cpp -o engine/build/benchmark_backtracking.exe
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Graph.cpp engine/src/Dijkstra.cpp engine/src/DijkstraLinearScan.cpp engine/src/benchmark_dijkstra.cpp -o engine/build/benchmark_dijkstra.exe
 ```
 
 ---
@@ -76,7 +107,7 @@ g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -I engine/include engine/src/Gra
 - **Time Complexity (Best / Average / Worst):** $\Theta(n \log n)$ in all cases (by Master Theorem, Case 2).
 - **Auxiliary Space Complexity:** $O(n)$ for the scratch buffer (plus $O(\log n)$ recursion call stack).
 - **Stability:** **Stable** — when two elements have equal keys (`!shouldComeBefore(right, left)`), the left-half element is chosen first, preserving original relative order.
-- **Benchmarking Note:** Theoretical complexity is documented above; empirical timing comparisons against Insertion Sort remain pending for the benchmarking stage.
+- **Benchmarking Note:** Empirical `-O2` timing comparisons against Insertion Sort (`engine/src/benchmark_sorting.cpp`) are recorded in [docs/algorithms-and-benchmarks.md](docs/algorithms-and-benchmarks.md#31-merge-sort-vs-insertion-sort-benchmark_sortingcpp).
 
 ---
 
@@ -136,6 +167,7 @@ cd backend
 npm install
 Copy-Item .env.example .env   # Edit .env with your local MySQL credentials
 npm run build
+npm test
 npm start
 ```
 *(Optional MySQL setup: run `backend/sql/schema.sql` in MySQL. If MySQL is stopped or unavailable locally, the backend logs a warning and falls back to in-memory session storage.)*
