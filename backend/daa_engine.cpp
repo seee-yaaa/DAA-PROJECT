@@ -158,48 +158,36 @@ void mergeSortDeliveries(vector<Delivery>& arr, int l, int r) {
     mergeDeliveries(arr, l, m, r);
 }
 
-// 4. Dijkstra Shortest Path using Adjacency List + MinHeap
-struct AdjItem { int to; int roadIdx; };
-struct HeapNode { int node; int dist; };
-struct HeapNodeComp {
-    bool operator()(const HeapNode& a, const HeapNode& b) const { return a.dist < b.dist; }
-};
-
-pair<int, vector<int>> dijkstra(
+// 4. Floyd-Warshall All-Pairs Shortest Path — O(V^3)
+// Recomputed whenever road costs change, giving O(1) distance lookups.
+vector<vector<int>> floydWarshall(
     int numNodes,
-    const vector<vector<AdjItem>>& adj,
-    const vector<int>& liveCosts,
-    int start,
-    int target
+    const vector<RoadEdge>& roads,
+    const vector<int>& liveCosts
 ) {
-    vector<int> dist(numNodes, INT_MAX);
-    vector<int> parent(numNodes, -1);
-    MinHeap<HeapNode, HeapNodeComp> pq;
+    const int INF = 999999;
+    vector<vector<int>> dist(numNodes, vector<int>(numNodes, INF));
+    for (int i = 0; i < numNodes; i++) dist[i][i] = 0;
 
-    dist[start] = 0;
-    pq.push({start, 0});
+    for (int i = 0; i < (int)roads.size(); i++) {
+        int cost = liveCosts[i];
+        if (cost >= INF) continue;
+        int u = roads[i].from;
+        int v = roads[i].to;
+        dist[u][v] = min(dist[u][v], cost);
+        dist[v][u] = min(dist[v][u], cost);
+    }
 
-    while (!pq.empty()) {
-        HeapNode curr = pq.pop();
-        if (curr.dist > dist[curr.node]) continue;
-        if (curr.node == target) break;
-
-        for (const auto& edge : adj[curr.node]) {
-            int cost = liveCosts[edge.roadIdx];
-            if (cost >= 999999) continue; // Blocked
-            if (dist[curr.node] + cost < dist[edge.to]) {
-                dist[edge.to] = dist[curr.node] + cost;
-                parent[edge.to] = curr.node;
-                pq.push({edge.to, dist[edge.to]});
+    for (int k = 0; k < numNodes; k++) {
+        for (int i = 0; i < numNodes; i++) {
+            if (dist[i][k] >= INF) continue;
+            for (int j = 0; j < numNodes; j++) {
+                if (dist[k][j] >= INF) continue;
+                dist[i][j] = min(dist[i][j], dist[i][k] + dist[k][j]);
             }
         }
     }
-
-    vector<int> path;
-    if (dist[target] == INT_MAX) return {INT_MAX, path};
-    for (int v = target; v != -1; v = parent[v]) path.push_back(v);
-    reverse(path.begin(), path.end());
-    return {dist[target], path};
+    return dist;
 }
 
 // 5. Dynamic Programming: 0/1 Knapsack for Max Reward under Time Capacity T
@@ -234,7 +222,7 @@ pair<int, vector<string>> dpMaxReward(
     return {dp[n][timeCap], chosen};
 }
 
-// 6. Backtracking: Find Exact Sequence Satisfying All Deadlines
+// 6. Backtracking: Find exact sequence satisfying all deadlines using O(1) Floyd lookups
 void backtrackSequence(
     int currNode,
     int elapsedTime,
@@ -244,9 +232,7 @@ void backtrackSequence(
     vector<string>& currentSeq,
     int& bestReward,
     vector<string>& bestSeq,
-    int numNodes,
-    const vector<vector<AdjItem>>& adj,
-    const vector<int>& liveCosts
+    const vector<vector<int>>& floydDist
 ) {
     if (totalReward > bestReward) {
         bestReward = totalReward;
@@ -255,8 +241,7 @@ void backtrackSequence(
 
     for (int i = 0; i < (int)pending.size(); i++) {
         if (used[i]) continue;
-        auto res = dijkstra(numNodes, adj, liveCosts, currNode, pending[i].nodeId);
-        int travel = res.first;
+        int travel = floydDist[currNode][pending[i].nodeId];
         if (travel >= 999999) continue;
         if (elapsedTime + travel > pending[i].deadline) continue; // Prune!
 
@@ -271,9 +256,7 @@ void backtrackSequence(
             currentSeq,
             bestReward,
             bestSeq,
-            numNodes,
-            adj,
-            liveCosts
+            floydDist
         );
         currentSeq.pop_back();
         used[i] = false;
@@ -281,36 +264,43 @@ void backtrackSequence(
 }
 
 int main() {
-    const int NUM_NODES = 12;
+    const int NUM_NODES = 20;
     vector<RoadEdge> roads = {
-        {"0-1", 0, 1, 4, 8},  {"1-2", 1, 2, 4, 8},  {"2-3", 2, 3, 5, 10},
-        {"4-5", 4, 5, 3, 6},  {"5-6", 5, 6, 4, 8},  {"6-7", 6, 7, 5, 10},
-        {"8-9", 8, 9, 4, 8},  {"9-10", 9, 10, 4, 8},{"10-11", 10, 11, 5, 10},
-        {"0-4", 0, 4, 4, 8},  {"4-8", 4, 8, 4, 8},  {"1-5", 1, 5, 3, 6},
-        {"5-9", 5, 9, 4, 8},  {"2-6", 2, 6, 4, 8},  {"6-10", 6, 10, 4, 8},
-        {"3-7", 3, 7, 4, 8},  {"7-11", 7, 11, 4, 8}
+        // East-West Aligned Avenues
+        {"0-1", 0, 1, 4, 8}, {"1-2", 1, 2, 4, 8}, {"2-3", 2, 3, 5, 10}, {"3-4", 3, 4, 4, 8},
+        {"5-6", 5, 6, 3, 6}, {"6-7", 6, 7, 4, 8}, {"7-8", 7, 8, 5, 10}, {"8-9", 8, 9, 4, 8},
+        {"10-11", 10, 11, 4, 8}, {"11-12", 11, 12, 4, 8}, {"12-13", 12, 13, 5, 10}, {"13-14", 13, 14, 4, 8},
+        {"15-16", 15, 16, 4, 8}, {"16-17", 16, 17, 4, 8}, {"17-18", 17, 18, 5, 10}, {"18-19", 18, 19, 4, 8},
+        // North-South Aligned Streets
+        {"0-5", 0, 5, 4, 8}, {"5-10", 5, 10, 4, 8}, {"10-15", 10, 15, 4, 8},
+        {"1-6", 1, 6, 3, 6}, {"6-11", 6, 11, 4, 8}, {"11-16", 11, 16, 4, 8},
+        {"2-7", 2, 7, 4, 8}, {"7-12", 7, 12, 4, 8}, {"12-17", 12, 17, 4, 8},
+        {"3-8", 3, 8, 4, 8}, {"8-13", 8, 13, 4, 8}, {"13-18", 13, 18, 4, 8},
+        {"4-9", 4, 9, 4, 8}, {"9-14", 9, 14, 4, 8}, {"14-19", 14, 19, 4, 8},
+        // Express Shortcuts
+        {"0-6", 0, 6, 4, 7}, {"7-11", 7, 11, 4, 7}, {"2-8", 2, 8, 5, 9},
+        {"13-19", 13, 19, 4, 7}, {"10-16", 10, 16, 4, 7}
     };
 
-    vector<vector<AdjItem>> adj(NUM_NODES);
     vector<int> liveCosts(roads.size());
     for (int i = 0; i < (int)roads.size(); i++) {
-        adj[roads[i].from].push_back({roads[i].to, i});
-        adj[roads[i].to].push_back({roads[i].from, i});
         liveCosts[i] = roads[i].baseTime;
     }
 
     SegmentTree segTree(liveCosts);
+    vector<vector<int>> floydDist = floydWarshall(NUM_NODES, roads, liveCosts);
 
     // Hash Map for O(1) delivery status tracking
     unordered_map<string, Delivery> deliveryMap;
     vector<Delivery> batch = {
-        {"B", 3, 50, 25, "pending"},
-        {"A", 1, 15, 8,  "pending"},
-        {"C", 9, 30, 16, "pending"}
+        {"B", 4,  55, 28, "pending"},
+        {"A", 1,  15, 10, "pending"},
+        {"C", 11, 30, 16, "pending"},
+        {"D", 18, 45, 24, "pending"}
     };
     for (const auto& d : batch) deliveryMap[d.id] = d;
 
-    cout << "=== Clockwork Courier C++ DAA Engine ===\n";
+    cout << "=== Clockwork Courier: Smart City EV Dispatch Engine (20-Node Network) ===\n";
     cout << "Segment Tree Initial Network Cost: " << segTree.totalNetworkCost() << "m\n";
 
     // Merge Sort by deadline
@@ -319,17 +309,17 @@ int main() {
     for (const auto& d : batch) cout << d.id << "(d=" << d.deadline << "m) ";
     cout << "\n";
 
-    // Dijkstra from Depot (Node 4)
+    // Floyd-Warshall O(1) lookups from Depot (Node 5)
     vector<int> travelTimes;
     for (const auto& d : batch) {
-        auto res = dijkstra(NUM_NODES, adj, liveCosts, 4, d.nodeId);
-        travelTimes.push_back(res.first);
-        cout << "Dijkstra 4 -> " << d.nodeId << " (" << d.id << "): " << res.first << "m\n";
+        int cost = floydDist[5][d.nodeId];
+        travelTimes.push_back(cost);
+        cout << "Floyd 5 -> " << d.nodeId << " (" << d.id << "): " << cost << "m\n";
     }
 
-    // DP Optimal Batch (Time = 25m)
-    auto dpRes = dpMaxReward(batch, travelTimes, 25);
-    cout << "DP Max Reward (T=25m): " << dpRes.first << " pts | Orders: ";
+    // DP Optimal Batch (Time = 30m)
+    auto dpRes = dpMaxReward(batch, travelTimes, 30);
+    cout << "DP Max Reward (T=30m): " << dpRes.first << " pts | Orders: ";
     for (const auto& id : dpRes.second) cout << id << " ";
     cout << "\n";
 
@@ -337,16 +327,16 @@ int main() {
     vector<bool> used(batch.size(), false);
     vector<string> currSeq, bestSeq;
     int bestReward = 0;
-    backtrackSequence(4, 0, 0, batch, used, currSeq, bestReward, bestSeq, NUM_NODES, adj, liveCosts);
+    backtrackSequence(5, 0, 0, batch, used, currSeq, bestReward, bestSeq, floydDist);
     cout << "Backtracking Valid Sequence: ";
     for (const auto& id : bestSeq) cout << id << " ";
     cout << "(" << bestReward << " pts)\n";
 
-    // Live Demo: Block road 4-5 (index 3) via Segment Tree
-    liveCosts[3] = 999999;
-    segTree.updateCost(3, 999999);
-    auto rerouted = dijkstra(NUM_NODES, adj, liveCosts, 4, 1);
-    cout << "After Blocking Road 4-5 -> Dijkstra 4 -> 1: " << rerouted.first << "m\n";
+    // Live Demo: Block road 5-6 (index 4) and recompute Floyd-Warshall
+    liveCosts[4] = 999999;
+    segTree.updateCost(4, 999999);
+    floydDist = floydWarshall(NUM_NODES, roads, liveCosts);
+    cout << "After Blocking Road 5-6 -> Floyd 5 -> 1: " << floydDist[5][1] << "m\n";
 
     return 0;
 }

@@ -42,6 +42,14 @@ export default function CityMap({
     return m;
   }, [deliveries]);
 
+  const expiringByNode = useMemo(() => {
+    const m = new Map();
+    deliveries.forEach((d) => {
+      if (d.status === 'expiring') m.set(d.nodeId, d);
+    });
+    return m;
+  }, [deliveries]);
+
   const activeRoadSet = useMemo(
     () => new Set(activeRoute?.roadIds || []),
     [activeRoute]
@@ -289,10 +297,10 @@ export default function CityMap({
                     y1={from.y}
                     x2={to.x}
                     y2={to.y}
-                    stroke="#FFFFFF"
-                    strokeWidth="1.2"
-                    strokeDasharray="6 8"
-                    opacity="0.65"
+                    stroke={road.shortcut ? '#93C5FD' : '#FFFFFF'}
+                    strokeWidth={road.shortcut ? '2' : '1.2'}
+                    strokeDasharray={road.shortcut ? '4 6' : '6 8'}
+                    opacity={road.shortcut ? '0.9' : '0.65'}
                   />
                 )}
 
@@ -412,6 +420,7 @@ export default function CityMap({
         <g className="nodes-layer">
           {NODES.map((node) => {
             const delivery = deliveryByNode.get(node.id);
+            const expiring = expiringByNode.get(node.id);
             const isCurrent = courierNodeId === node.id;
             const isTarget = targetNodeId === node.id;
             const isHovered = hoveredNodeId === node.id;
@@ -442,6 +451,17 @@ export default function CityMap({
                     fill={PALETTE.delivery}
                     opacity="0.22"
                     className="delivery-pulse"
+                  />
+                )}
+
+                {/* Expiring / Missed SLA Shockwave Ring */}
+                {expiring && (
+                  <circle
+                    r="26"
+                    fill="none"
+                    stroke="#EF4444"
+                    strokeWidth="3"
+                    className="expire-pulse"
                   />
                 )}
 
@@ -519,6 +539,27 @@ export default function CityMap({
                       <rect x="-24" y="-9" width="48" height="17" rx="8.5" fill="#263238" />
                       <text y="3" textAnchor="middle" className="delivery-pts-text">
                         +{delivery.reward} pts
+                      </text>
+                    </g>
+                  </g>
+                )}
+
+                {/* Animated Expiring Pin (2-second shake & fade) */}
+                {expiring && (
+                  <g transform="translate(0, -18)" className="expiring-pin">
+                    <path
+                      d="M 0 0 C -8 -10 -14 -16 -14 -24 A 14 14 0 1 1 14 -24 C 14 -16 8 -10 0 0 Z"
+                      fill="#EF4444"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.8"
+                    />
+                    <text y="-20" textAnchor="middle" className="delivery-tag-text">
+                      ✕
+                    </text>
+                    <g transform="translate(0, -44)">
+                      <rect x="-32" y="-9" width="64" height="17" rx="8.5" fill="#DC2626" />
+                      <text y="3" textAnchor="middle" className="delivery-pts-text">
+                        {expiring.id} · MISSED
                       </text>
                     </g>
                   </g>

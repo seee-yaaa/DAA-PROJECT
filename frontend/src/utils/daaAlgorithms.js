@@ -1,7 +1,5 @@
-import { findShortestPath } from './pathfinding';
-
 /**
- * 1. Min-Heap (Binary Heap) for O(1) peek and O(log n) push/pop
+ * Chapter 3: Min-Heap (Binary Heap) — O(1) peek, O(log n) push/pop
  */
 export class MinHeap {
   constructor(compareFn) {
@@ -61,57 +59,7 @@ export class MinHeap {
 }
 
 /**
- * 2. Segment Tree for O(log E) dynamic road-cost updates & congestion queries
- */
-export class SegmentTree {
-  constructor(costs) {
-    this.n = costs.length;
-    this.sumTree = new Array(4 * this.n).fill(0);
-    this.maxTree = new Array(4 * this.n).fill(0);
-    if (this.n > 0) this._build(costs, 1, 0, this.n - 1);
-  }
-
-  _build(costs, node, l, r) {
-    if (l === r) {
-      this.sumTree[node] = costs[l];
-      this.maxTree[node] = costs[l];
-      return;
-    }
-    const mid = Math.floor((l + r) / 2);
-    this._build(costs, 2 * node, l, mid);
-    this._build(costs, 2 * node + 1, mid + 1, r);
-    this.sumTree[node] = this.sumTree[2 * node] + this.sumTree[2 * node + 1];
-    this.maxTree[node] = Math.max(this.maxTree[2 * node], this.maxTree[2 * node + 1]);
-  }
-
-  updateCost(idx, val) {
-    this._update(1, 0, this.n - 1, idx, val);
-  }
-
-  _update(node, l, r, idx, val) {
-    if (l === r) {
-      this.sumTree[node] = val;
-      this.maxTree[node] = val;
-      return;
-    }
-    const mid = Math.floor((l + r) / 2);
-    if (idx <= mid) this._update(2 * node, l, mid, idx, val);
-    else this._update(2 * node + 1, mid + 1, r, idx, val);
-    this.sumTree[node] = this.sumTree[2 * node] + this.sumTree[2 * node + 1];
-    this.maxTree[node] = Math.max(this.maxTree[2 * node], this.maxTree[2 * node + 1]);
-  }
-
-  queryTotalCost() {
-    return this.n > 0 ? this.sumTree[1] : 0;
-  }
-
-  queryMaxCost() {
-    return this.n > 0 ? this.maxTree[1] : 0;
-  }
-}
-
-/**
- * 3. Divide & Conquer: Merge Sort deliveries by deadline (O(n log n))
+ * Chapter 2 (Divide & Conquer): Merge Sort deliveries by earliest deadline — O(n log n)
  */
 export function mergeSortDeliveries(deliveries) {
   if (deliveries.length <= 1) return [...deliveries];
@@ -139,70 +87,16 @@ function merge(left, right) {
 }
 
 /**
- * 4. Greedy Algorithm: Select next feasible delivery with best reward / (time + urgency)
+ * Chapter 5 (Dynamic Programming): 0/1 Knapsack — Max reward within Fleet Window T — O(n * T)
+ * Uses O(1) Floyd-Warshall distance lookups.
  */
-export function greedyNextDelivery(
-  nodes,
-  roads,
-  courierNodeId,
-  pendingDeliveries,
-  timeLeft,
-  batteryLeft,
-  blockedRoads,
-  trafficRoads
-) {
-  let best = null;
-  let bestScore = -Infinity;
-
-  for (const d of pendingDeliveries) {
-    const route = findShortestPath(
-      nodes,
-      roads,
-      courierNodeId,
-      d.nodeId,
-      blockedRoads,
-      trafficRoads
-    );
-    if (!route.reachable) continue;
-    if (route.totalTime > d.deadline || route.totalTime > timeLeft) continue;
-    if (route.totalBattery > batteryLeft) continue;
-
-    const urgencyBonus = Math.max(1, d.deadline - route.totalTime);
-    const score = (d.reward / Math.max(1, route.totalTime)) + 10 / urgencyBonus;
-    if (score > bestScore) {
-      bestScore = score;
-      best = { delivery: d, route, greedyScore: score.toFixed(2) };
-    }
-  }
-
-  return best;
-}
-
-/**
- * 5. Dynamic Programming (0/1 Knapsack): Max reward under time capacity T (O(n * T))
- */
-export function dpOptimalBatch(
-  nodes,
-  roads,
-  courierNodeId,
-  pendingDeliveries,
-  timeLeft,
-  blockedRoads,
-  trafficRoads
-) {
+export function dpKnapsackOrders(floydMatrix, courierNodeId, pendingDeliveries, timeLeft) {
   const T = Math.max(0, Math.floor(timeLeft));
   const items = pendingDeliveries.map((d) => {
-    const route = findShortestPath(
-      nodes,
-      roads,
-      courierNodeId,
-      d.nodeId,
-      blockedRoads,
-      trafficRoads
-    );
+    const cost = floydMatrix.dist[courierNodeId][d.nodeId];
     return {
       delivery: d,
-      cost: route.reachable && route.totalTime <= d.deadline ? route.totalTime : Infinity,
+      weight: cost <= d.deadline ? cost : Infinity,
     };
   });
 
@@ -210,11 +104,11 @@ export function dpOptimalBatch(
   const dp = Array.from({ length: n + 1 }, () => new Array(T + 1).fill(0));
 
   for (let i = 1; i <= n; i++) {
-    const { cost, delivery } = items[i - 1];
+    const { weight, delivery } = items[i - 1];
     for (let t = 0; t <= T; t++) {
       dp[i][t] = dp[i - 1][t];
-      if (cost <= t) {
-        dp[i][t] = Math.max(dp[i][t], dp[i - 1][t - cost] + delivery.reward);
+      if (weight <= t) {
+        dp[i][t] = Math.max(dp[i][t], dp[i - 1][t - weight] + delivery.reward);
       }
     }
   }
@@ -224,7 +118,7 @@ export function dpOptimalBatch(
   for (let i = n; i >= 1; i--) {
     if (dp[i][t] !== dp[i - 1][t]) {
       chosenIds.unshift(items[i - 1].delivery.id);
-      t -= items[i - 1].cost;
+      t -= items[i - 1].weight;
     }
   }
 
@@ -232,45 +126,37 @@ export function dpOptimalBatch(
 }
 
 /**
- * 6. Backtracking: Find exact delivery sequence meeting all individual deadlines & battery
+ * Chapter 6 (Backtracking): Find valid delivery tour meeting all deadlines & battery
+ * Uses O(1) Floyd-Warshall all-pairs distance & battery lookups.
  */
-export function backtrackDeliverySequence(
-  nodes,
-  roads,
+export function backtrackTour(
+  floydMatrix,
   startNodeId,
   pendingDeliveries,
   timeLeft,
-  batteryLeft,
-  blockedRoads,
-  trafficRoads
+  batteryLeft
 ) {
+  const candidates = pendingDeliveries.slice(0, 7);
   let bestReward = 0;
   let bestSeq = [];
-  let nodesExplored = 0;
 
   function dfs(currNode, elapsed, batUsed, reward, used, seq) {
-    nodesExplored++;
     if (reward > bestReward) {
       bestReward = reward;
       bestSeq = [...seq];
     }
 
-    for (let i = 0; i < pendingDeliveries.length; i++) {
+    for (let i = 0; i < candidates.length; i++) {
       if (used[i]) continue;
-      const d = pendingDeliveries[i];
-      const route = findShortestPath(
-        nodes,
-        roads,
-        currNode,
-        d.nodeId,
-        blockedRoads,
-        trafficRoads
-      );
-      if (!route.reachable) continue;
-      const nextTime = elapsed + route.totalTime;
-      const nextBat = batUsed + route.totalBattery;
+      const d = candidates[i];
+      const travelTime = floydMatrix.dist[currNode][d.nodeId];
+      const travelBat = floydMatrix.bat[currNode][d.nodeId];
+      if (travelTime === Infinity) continue;
 
-      // Pruning: deadline, remaining time, or battery exceeded
+      const nextTime = elapsed + travelTime;
+      const nextBat = batUsed + travelBat;
+
+      // Prune branch if deadline, fleet window, or battery is exceeded
       if (nextTime > d.deadline || nextTime > timeLeft || nextBat > batteryLeft) continue;
 
       used[i] = true;
@@ -281,48 +167,30 @@ export function backtrackDeliverySequence(
     }
   }
 
-  dfs(startNodeId, 0, 0, 0, new Array(pendingDeliveries.length).fill(false), []);
-  return { bestReward, sequence: bestSeq, nodesExplored };
+  dfs(startNodeId, 0, 0, 0, new Array(candidates.length).fill(false), []);
+  return { bestReward, sequence: bestSeq };
 }
 
 /**
- * 7. Efficiency Comparison: Faster DAA Approaches vs. Slower Naive Approaches
+ * Syllabus Comparison: DP O(nT) vs Brute-Force O(2^n), Min-Heap O(log n) vs O(n^2) Sort
  */
-export function runEfficiencyComparison(
-  nodes,
-  roads,
-  courierNodeId,
-  pendingDeliveries,
-  timeLeft,
-  batteryLeft,
-  blockedRoads,
-  trafficRoads
-) {
-  // 1) DP O(nT) vs Brute-Force O(2^n)
+export function runSyllabusComparison(floydMatrix, courierNodeId, pendingDeliveries, timeLeft) {
   const t0 = performance.now();
-  const dpRes = dpOptimalBatch(
-    nodes,
-    roads,
-    courierNodeId,
-    pendingDeliveries,
-    timeLeft,
-    blockedRoads,
-    trafficRoads
-  );
+  const dpRes = dpKnapsackOrders(floydMatrix, courierNodeId, pendingDeliveries, timeLeft);
   const dpMs = performance.now() - t0;
 
+  // Brute-force subset check (Chapter 2)
   const t1 = performance.now();
-  const n = pendingDeliveries.length;
+  const n = Math.min(pendingDeliveries.length, 15);
   let bfBest = 0;
-  const totalSubsets = 1 << Math.min(n, 15);
-  const costs = pendingDeliveries.map((d) => {
-    const r = findShortestPath(nodes, roads, courierNodeId, d.nodeId, blockedRoads, trafficRoads);
-    return r.reachable ? r.totalTime : Infinity;
+  const costs = pendingDeliveries.slice(0, n).map((d) => {
+    const cost = floydMatrix.dist[courierNodeId][d.nodeId];
+    return cost <= d.deadline ? cost : Infinity;
   });
-  for (let mask = 0; mask < totalSubsets; mask++) {
+  for (let mask = 0; mask < (1 << n); mask++) {
     let sumT = 0;
     let sumR = 0;
-    for (let i = 0; i < Math.min(n, 15); i++) {
+    for (let i = 0; i < n; i++) {
       if (mask & (1 << i)) {
         sumT += costs[i];
         sumR += pendingDeliveries[i].reward;
@@ -332,44 +200,13 @@ export function runEfficiencyComparison(
   }
   const bfMs = performance.now() - t1;
 
-  // 2) Min-Heap O(log n) vs Full Queue Re-sort O(n log n)
+  // Min-Heap urgent order (Chapter 3)
   const heap = new MinHeap((a, b) => a.deadline - b.deadline);
   pendingDeliveries.forEach((d) => heap.push(d));
-  const urgentOrder = heap.peek();
-
-  // 3) Backtracking vs Arrival Order (FCFS)
-  const btRes = backtrackDeliverySequence(
-    nodes,
-    roads,
-    courierNodeId,
-    pendingDeliveries,
-    timeLeft,
-    batteryLeft,
-    blockedRoads,
-    trafficRoads
-  );
-
-  let fcfsReward = 0;
-  let fcfsNode = courierNodeId;
-  let fcfsTime = 0;
-  let fcfsBat = 0;
-  for (const d of pendingDeliveries) {
-    const r = findShortestPath(nodes, roads, fcfsNode, d.nodeId, blockedRoads, trafficRoads);
-    if (!r.reachable) break;
-    if (fcfsTime + r.totalTime <= d.deadline && fcfsTime + r.totalTime <= timeLeft && fcfsBat + r.totalBattery <= batteryLeft) {
-      fcfsTime += r.totalTime;
-      fcfsBat += r.totalBattery;
-      fcfsReward += d.reward;
-      fcfsNode = d.nodeId;
-    }
-  }
 
   return {
-    dp: { reward: dpRes.maxReward, timeMs: dpMs.toFixed(3), complexity: 'O(n · T)' },
-    bruteForce: { reward: bfBest, timeMs: bfMs.toFixed(3), complexity: 'O(2ⁿ)', subsets: totalSubsets },
-    heap: { topOrder: urgentOrder?.id || '-', complexity: 'O(log n)' },
-    resort: { complexity: 'O(n log n) per turn' },
-    backtracking: { reward: btRes.bestReward, seq: btRes.sequence.map((d) => d.id).join(' → ') || 'None' },
-    fcfs: { reward: fcfsReward },
+    dp: { reward: dpRes.maxReward, timeMs: dpMs.toFixed(3) },
+    bruteForce: { reward: bfBest, timeMs: bfMs.toFixed(3) },
+    heapTop: heap.peek()?.id || '-',
   };
 }
