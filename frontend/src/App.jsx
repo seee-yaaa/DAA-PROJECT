@@ -153,15 +153,14 @@ export default function App() {
     return best;
   }, [floydMatrix, courierNodeId]);
 
-  // Two-stage optimizer: 0/1 Knapsack selects high-value subset -> Backtracking sequences the tour
+  // Two-stage optimizer: 0/1 Knapsack (time/battery-aware subset) + Backtracking (exact chained tour)
   const advisor = useMemo(() => {
-    const dp = dpKnapsackOrders(floydMatrix, courierNodeId, sortedPending, timeLeft);
+    const dp = dpKnapsackOrders(floydMatrix, courierNodeId, sortedPending, timeLeft, battery);
     const knapsackOrders = sortedPending.filter((d) => dp.chosenIds.includes(d.id));
-    const tourCandidates = knapsackOrders.length > 0 ? knapsackOrders : sortedPending;
     const backtracking = backtrackTour(
       floydMatrix,
       courierNodeId,
-      tourCandidates,
+      sortedPending,
       timeLeft,
       battery
     );
@@ -173,6 +172,43 @@ export default function App() {
     );
     return { dp, knapsackOrders, backtracking, benchmark };
   }, [floydMatrix, courierNodeId, sortedPending, timeLeft, battery]);
+
+  // Charge only when battery is actually the bottleneck (never divert solely due to an empty tour)
+  const chargerDecision = useMemo(() => {
+    const bestOrder =
+      advisor.backtracking.sequence[0] ||
+      advisor.knapsackOrders[0] ||
+      sortedPending[0] ||
+      null;
+
+    if (
+      sortedPending.length === 0 ||
+      !nearestCharger ||
+      nearestCharger.node.id === courierNodeId ||
+      nearestCharger.route.totalBattery > battery ||
+      nearestCharger.route.totalTime > timeLeft
+    ) {
+      return { shouldCharge: false, bestOrder };
+    }
+
+    const bestOrderTime = bestOrder ? floydMatrix.dist[courierNodeId][bestOrder.nodeId] : Infinity;
+    const bestOrderBat = bestOrder ? floydMatrix.bat[courierNodeId][bestOrder.nodeId] : Infinity;
+    const nextOrderNeedsBattery =
+      bestOrderTime !== Infinity && bestOrderTime <= timeLeft && bestOrderBat > battery;
+
+    const blockedByBatteryOnly =
+      advisor.backtracking.sequence.length === 0 &&
+      sortedPending.some((d) => {
+        const t = floydMatrix.dist[courierNodeId][d.nodeId];
+        const b = floydMatrix.bat[courierNodeId][d.nodeId];
+        return t !== Infinity && t <= d.deadline && t <= timeLeft && b > battery;
+      });
+
+    return {
+      shouldCharge: battery <= 28 || nextOrderNeedsBattery || blockedByBatteryOnly,
+      bestOrder,
+    };
+  }, [sortedPending, nearestCharger, courierNodeId, battery, timeLeft, advisor, floydMatrix]);
 
   // Check game end states (wait for 2s expiring/delivering animation before finishing)
   const allOrdersCleared =
@@ -347,7 +383,7 @@ export default function App() {
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [isMoving, isGameOver, battery, timeLeft, deliveries, trafficRoads]
+    [isMoving, isGameOver, battery, timeLeft, deliveries, trafficRoads, floydMatrix]
   );
 
   // Auto-Simulation loop: AI automatically picks best next move & dispatches
@@ -355,28 +391,14 @@ export default function App() {
     if (!autoSim || isMoving || isGameOver || sortedPending.length === 0) return;
 
     const timer = setTimeout(() => {
-      // Follow Knapsack-selected Backtracking tour first, else first Knapsack order or earliest-deadline order
-      const nextOrder =
-        advisor.backtracking.sequence[0] ||
-        advisor.knapsackOrders[0] ||
-        sortedPending[0];
-
-      const nextRoute = nextOrder ? floydMatrix.getPath(courierNodeId, nextOrder.nodeId) : null;
-      const needsCharge =
-        battery <= 28 ||
-        advisor.backtracking.sequence.length === 0 ||
-        !nextRoute ||
-        !nextRoute.reachable ||
-        nextRoute.totalBattery > battery;
-
-      // Smart recharge: charge if battery <= 28% OR current battery can't reach a valid tour/next order
-      if (needsCharge && nearestCharger && nearestCharger.node.id !== courierNodeId) {
-        if (nearestCharger.route.totalBattery <= battery && nearestCharger.route.totalTime <= timeLeft) {
-          setTargetNodeId(nearestCharger.node.id);
-          dispatchToRoute(nearestCharger.route);
-          return;
-        }
+      if (chargerDecision.shouldCharge && nearestCharger) {
+        setTargetNodeId(nearestCharger.node.id);
+        dispatchToRoute(nearestCharger.route);
+        return;
       }
+
+      const nextOrder = chargerDecision.bestOrder;
+      const nextRoute = nextOrder ? floydMatrix.getPath(courierNodeId, nextOrder.nodeId) : null;
 
       if (nextOrder && nextRoute) {
         if (nextRoute.reachable && nextRoute.totalBattery <= battery && nextRoute.totalTime <= timeLeft) {
@@ -398,7 +420,7 @@ export default function App() {
     timeLeft,
     courierNodeId,
     nearestCharger,
-    advisor,
+    chargerDecision,
     floydMatrix,
     dispatchToRoute,
   ]);
@@ -946,16 +968,7 @@ export default function App() {
               </div>
 
               {(() => {
-                const bestOrder = advisor.backtracking.sequence[0] || advisor.knapsackOrders[0];
-                const bestOrderBat = bestOrder ? floydMatrix.bat[courierNodeId][bestOrder.nodeId] : Infinity;
-                const shouldChargeFirst =
-                  nearestCharger &&
-                  nearestCharger.node.id !== courierNodeId &&
-                  nearestCharger.route.totalBattery <= battery &&
-                  nearestCharger.route.totalTime <= timeLeft &&
-                  (battery <= 28 || advisor.backtracking.sequence.length === 0 || bestOrderBat > battery);
-
-                if (shouldChargeFirst) {
+                if (chargerDecision.shouldCharge && nearestCharger) {
                   return (
                     <button
                       className="btn-primary"
@@ -967,6 +980,7 @@ export default function App() {
                   );
                 }
 
+                const bestOrder = advisor.backtracking.sequence[0] || advisor.knapsackOrders[0];
                 if (!bestOrder) return null;
 
                 return (

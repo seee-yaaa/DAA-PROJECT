@@ -88,15 +88,25 @@ function merge(left, right) {
 
 /**
  * Chapter 5 (Dynamic Programming): 0/1 Knapsack — Max reward within Fleet Window T — O(n * T)
- * Uses O(1) Floyd-Warshall distance lookups.
+ * Uses O(1) Floyd-Warshall distance & battery lookups.
+ * Note: Models each order's weight as direct travel time from courierNodeId (an approximation
+ * of multi-stop tour cost) while filtering out orders that exceed deadline or available battery.
  */
-export function dpKnapsackOrders(floydMatrix, courierNodeId, pendingDeliveries, timeLeft) {
+export function dpKnapsackOrders(
+  floydMatrix,
+  courierNodeId,
+  pendingDeliveries,
+  timeLeft,
+  batteryLeft = Infinity
+) {
   const T = Math.max(0, Math.floor(timeLeft));
   const items = pendingDeliveries.map((d) => {
     const cost = floydMatrix.dist[courierNodeId][d.nodeId];
+    const batCost = floydMatrix.bat[courierNodeId][d.nodeId];
+    const feasible = cost <= d.deadline && cost <= T && batCost <= batteryLeft;
     return {
       delivery: d,
-      weight: cost <= d.deadline ? cost : Infinity,
+      weight: feasible ? cost : Infinity,
     };
   });
 
@@ -126,8 +136,9 @@ export function dpKnapsackOrders(floydMatrix, courierNodeId, pendingDeliveries, 
 }
 
 /**
- * Chapter 6 (Backtracking): Find valid delivery tour meeting all deadlines & battery
- * Uses O(1) Floyd-Warshall all-pairs distance & battery lookups.
+ * Chapter 6 (Backtracking): Find valid chained delivery tour meeting all deadlines & battery.
+ * Pre-filters to directly feasible orders and uses branch-and-bound upper-bound pruning
+ * so valid deliveries beyond 7 candidates are not arbitrarily dropped.
  */
 export function backtrackTour(
   floydMatrix,
@@ -136,15 +147,42 @@ export function backtrackTour(
   timeLeft,
   batteryLeft
 ) {
-  const candidates = pendingDeliveries.slice(0, 7);
+  const candidates = pendingDeliveries.filter((d) => {
+    const t = floydMatrix.dist[startNodeId][d.nodeId];
+    const b = floydMatrix.bat[startNodeId][d.nodeId];
+    return t !== Infinity && t <= d.deadline && t <= timeLeft && b <= batteryLeft;
+  });
+
+  if (candidates.length === 0) {
+    return { bestReward: 0, sequence: [] };
+  }
+
   let bestReward = 0;
   let bestSeq = [];
+  let visitedStates = 0;
+  const MAX_STATES = 50000;
 
   function dfs(currNode, elapsed, batUsed, reward, used, seq) {
     if (reward > bestReward) {
       bestReward = reward;
       bestSeq = [...seq];
     }
+
+    if (visitedStates >= MAX_STATES) return;
+    visitedStates++;
+
+    // Upper-bound pruning: sum rewards of remaining orders still individually reachable
+    let upperBound = reward;
+    for (let i = 0; i < candidates.length; i++) {
+      if (used[i]) continue;
+      const d = candidates[i];
+      const t = floydMatrix.dist[currNode][d.nodeId];
+      const b = floydMatrix.bat[currNode][d.nodeId];
+      if (t !== Infinity && elapsed + t <= d.deadline && elapsed + t <= timeLeft && batUsed + b <= batteryLeft) {
+        upperBound += d.reward;
+      }
+    }
+    if (upperBound <= bestReward) return;
 
     for (let i = 0; i < candidates.length; i++) {
       if (used[i]) continue;
