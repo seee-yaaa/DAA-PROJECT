@@ -3,20 +3,12 @@ import { Play, RotateCcw, SkipForward } from 'lucide-react';
 
 const MERGE_STEPS = [
   {
-    caption: '1. Unsorted active requests arrive: [B: 28m, A: 10m, D: 24m, C: 16m].',
+    caption: '1. Unsorted Requests: [B: 28m, A: 10m, D: 24m, C: 16m].',
     groups: [[{ id: 'B', d: 28 }, { id: 'A', d: 10 }, { id: 'D', d: 24 }, { id: 'C', d: 16 }]],
     tone: 'neutral',
   },
   {
-    caption: '2. First Divide: Split the 4-element list into two halves of size 2.',
-    groups: [
-      [{ id: 'B', d: 28 }, { id: 'A', d: 10 }],
-      [{ id: 'D', d: 24 }, { id: 'C', d: 16 }],
-    ],
-    tone: 'split',
-  },
-  {
-    caption: '3. Deepest Divide: Split into 4 single-element lists (base case).',
+    caption: '2. Divide: Split recursively into 4 single-element base lists.',
     groups: [
       [{ id: 'B', d: 28 }],
       [{ id: 'A', d: 10 }],
@@ -26,16 +18,7 @@ const MERGE_STEPS = [
     tone: 'split',
   },
   {
-    caption: '4. Conquer Left: Compare B(28m) vs A(10m) → A comes first → [A:10m, B:28m].',
-    groups: [
-      [{ id: 'A', d: 10 }, { id: 'B', d: 28 }],
-      [{ id: 'D', d: 24 }],
-      [{ id: 'C', d: 16 }],
-    ],
-    tone: 'sort',
-  },
-  {
-    caption: '5. Conquer Right: Compare D(24m) vs C(16m) → C comes first → [C:16m, D:24m].',
+    caption: '3. Conquer Pairs: Sort halves → [A:10m, B:28m] and [C:16m, D:24m].',
     groups: [
       [{ id: 'A', d: 10 }, { id: 'B', d: 28 }],
       [{ id: 'C', d: 16 }, { id: 'D', d: 24 }],
@@ -43,15 +26,7 @@ const MERGE_STEPS = [
     tone: 'sort',
   },
   {
-    caption: '6. Merging: Compare heads (10m < 16m → pick A), then (16m < 28m → pick C), then (24m < 28m → pick D).',
-    groups: [
-      [{ id: 'A', d: 10 }, { id: 'C', d: 16 }, { id: 'D', d: 24 }],
-      [{ id: 'B', d: 28 }],
-    ],
-    tone: 'sort',
-  },
-  {
-    caption: '7. Final Merged Queue: [A:10m → C:16m → D:24m → B:28m] sorted in O(n log n)!',
+    caption: '4. Merge Complete: [A:10m → C:16m → D:24m → B:28m] in O(n log n)!',
     groups: [[{ id: 'A', d: 10 }, { id: 'C', d: 16 }, { id: 'D', d: 24 }, { id: 'B', d: 28 }]],
     tone: 'done',
   },
@@ -59,7 +34,7 @@ const MERGE_STEPS = [
 
 const FLOYD_STEPS = [
   {
-    caption: '1. Initial shortest path: Depot (5) → Greenway (6) → Tech Plaza (1) = 3m + 3m = 6m.',
+    caption: '1. Initial Shortest Path: 5 → 6 → 1 (3m + 3m = 6m).',
     blocked: false,
     testingK: false,
     highlight5to0: false,
@@ -68,16 +43,7 @@ const FLOYD_STEPS = [
     route: '5-6-1',
   },
   {
-    caption: '2. Incident: Road 5-6 is BLOCKED (cost becomes ∞). Direct path 5 → 6 → 1 is broken!',
-    blocked: true,
-    testingK: false,
-    highlight5to0: false,
-    highlight0to1: false,
-    dist5to1: '6m (stale)',
-    route: 'none',
-  },
-  {
-    caption: '3. Matrix invalidated: dist[5][1] resets to ∞ while Floyd-Warshall recomputes.',
+    caption: '2. Road 5-6 Blocked! Direct path breaks and dist[5][1] resets to ∞.',
     blocked: true,
     testingK: false,
     highlight5to0: false,
@@ -86,16 +52,7 @@ const FLOYD_STEPS = [
     route: 'none',
   },
   {
-    caption: '4. Floyd tests intermediate node k = 0 (North Gate): checks first leg dist[5][0] = 4m.',
-    blocked: true,
-    testingK: true,
-    highlight5to0: true,
-    highlight0to1: false,
-    dist5to1: '∞',
-    route: 'none',
-  },
-  {
-    caption: '5. Checks second leg dist[0][1] = 4m → Candidate route 5 → 0 → 1 = 4m + 4m = 8m.',
+    caption: '3. Test Intermediate k = 0: Check 5 → 0 (4m) + 0 → 1 (4m) = 8m < ∞.',
     blocked: true,
     testingK: true,
     highlight5to0: true,
@@ -104,16 +61,7 @@ const FLOYD_STEPS = [
     route: 'none',
   },
   {
-    caption: '6. Relaxation succeeds! Update dist[5][1] = 8m and nextNode[5][1] = 0.',
-    blocked: true,
-    testingK: false,
-    highlight5to0: false,
-    highlight0to1: false,
-    dist5to1: '8m',
-    route: '5-0-1',
-  },
-  {
-    caption: '7. Reroute Complete: Blue path switches to 5 → 0 → 1 (8m). All 20×20 pairs ready in O(1)!',
+    caption: '4. Reroute Complete: Blue path switches to 5 → 0 → 1 (8m) in O(1)!',
     blocked: true,
     testingK: false,
     highlight5to0: false,
@@ -125,49 +73,28 @@ const FLOYD_STEPS = [
 
 const KNAPSACK_STEPS = [
   {
-    caption: '1. Initialize DP Table for Capacity T = 15m. Base row (0 items) = 0 value everywhere.',
-    row: 0,
-    activeCol: -1,
-    chosen: 'None (0m → +0)',
-    fillPct: 0,
-  },
-  {
-    caption: '2. Row 1 (Order A: 6m, +15): At t = 6m, A fits → dp[1][6] = 15.',
-    row: 1,
-    activeCol: 1,
-    chosen: 'A (6m → +15)',
-    fillPct: 40,
-  },
-  {
-    caption: '3. Row 1 (t = 12m, 15m): Only A is available so far → dp[1][12] = 15, dp[1][15] = 15.',
+    caption: '1. Row 1 (Order A: 6m, +15): Fits within 15m → dp[1][15] = 15.',
     row: 1,
     activeCol: 3,
     chosen: 'A (6m → +15)',
     fillPct: 40,
   },
   {
-    caption: '4. Row 2 (Order C: 7m, +30): At t = 12m, C alone fits (30 > 15) → dp[2][12] = 30.',
-    row: 2,
-    activeCol: 2,
-    chosen: 'C (7m → +30)',
-    fillPct: 47,
-  },
-  {
-    caption: '5. Row 2 (t = 15m): BOTH A + C fit (6 + 7 = 13m <= 15m) → dp[2][15] = 15 + 30 = 45!',
+    caption: '2. Row 2 (Order C: 7m, +30): Both A + C fit (13m ≤ 15m) → dp[2][15] = 45!',
     row: 2,
     activeCol: 3,
     chosen: 'A + C (13m → +45)',
     fillPct: 87,
   },
   {
-    caption: '6. Row 3 (Order B: 12m, +55): At t = 12m, B alone gives 55 > 30 → dp[3][12] = 55!',
+    caption: '3. Row 3 (Order B: 12m, +55): At t = 12m, B alone gives 55 > 30.',
     row: 3,
     activeCol: 2,
     chosen: 'B alone (12m → +55)',
     fillPct: 80,
   },
   {
-    caption: '7. Row 3 (t = 15m): Compare skip B (45) vs take B (55 + dp[2][3]=0) → Best = 55 (Order B)!',
+    caption: '4. Best Table Result (t = 15m): Take B (55) over A + C (45)!',
     row: 3,
     activeCol: 3,
     chosen: 'B alone (12m → +55)',
@@ -176,13 +103,10 @@ const KNAPSACK_STEPS = [
 ];
 
 const BACKTRACK_STEPS = [
-  { caption: '1. Start at Central Depot (Node 5, 0m elapsed, 0 value).', phase: 1 },
-  { caption: '2. Explore Branch 1: Visit C first. Depot → C = 7m (<= 16m SLA ✅). Value = 30.', phase: 2 },
-  { caption: '3. Extend Branch 1: From C → B takes 15m. Total = 22m (<= 28m SLA ✅). Value = 85!', phase: 3 },
-  { caption: '4. Record bestTour = [C → B] (85 value). Backtrack to Depot to test other branches.', phase: 4 },
-  { caption: '5. Explore Branch 2: Visit B first. Depot → B = 19m (<= 28m SLA ✅). Value = 55.', phase: 5 },
-  { caption: '6. Extend Branch 2: From B → A takes 12m. Total = 19 + 12 = 31m (> 10m SLA ❌)!', phase: 6 },
-  { caption: '7. PRUNE Branch 2 immediately & backtrack! Final optimal tour: C → B (+85 value).', phase: 7 },
+  { caption: '1. Explore Branch 1: Depot → C = 7m (≤ 16m deadline ✅, +30 value).', phase: 2 },
+  { caption: '2. Extend Branch 1: C → B = 22m (≤ 28m deadline ✅). Best tour = C → B (+85)!', phase: 4 },
+  { caption: '3. Explore Branch 2: Depot → B (19m) → A = 31m (> 10m deadline ❌)!', phase: 6 },
+  { caption: '4. Prune Branch 2 & Return Optimal Tour: C → B (+85 value).', phase: 7 },
 ];
 
 export default function AlgoVisualizer({ algoId }) {

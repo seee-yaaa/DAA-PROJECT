@@ -8,6 +8,7 @@ import {
   Clock,
   Cpu,
   HelpCircle,
+  Info,
   Navigation,
   Pause,
   Play,
@@ -18,6 +19,7 @@ import {
   Smile,
   Sparkles,
   TrafficCone,
+  Trash2,
   Trophy,
   X,
   Zap,
@@ -25,6 +27,8 @@ import {
 import CityMap from './components/CityMap';
 import SystemOverviewTab from './components/SystemOverviewTab';
 import AlgorithmsGuideTab from './components/AlgorithmsGuideTab';
+import DataStructuresTab from './components/DataStructuresTab';
+import TeamInfoTab from './components/TeamInfoTab';
 import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
 import { computeFloydWarshall } from './utils/pathfinding';
 import {
@@ -33,20 +37,6 @@ import {
   mergeSortDeliveries,
   runSyllabusComparison,
 } from './utils/daaAlgorithms';
-
-const WAVES = [
-  INITIAL_DELIVERIES,
-  [
-    { id: 'E', nodeId: 0, label: 'Order E', reward: 25, deadline: 14 },
-    { id: 'F', nodeId: 9, label: 'Order F', reward: 40, deadline: 22 },
-    { id: 'G', nodeId: 15, label: 'Order G', reward: 35, deadline: 18 },
-  ],
-  [
-    { id: 'H', nodeId: 3, label: 'Order H', reward: 40, deadline: 20 },
-    { id: 'I', nodeId: 14, label: 'Order I', reward: 50, deadline: 24 },
-    { id: 'J', nodeId: 19, label: 'Order J', reward: 60, deadline: 28 },
-  ],
-];
 
 const DEPOT_NODE_ID = 5;
 
@@ -57,7 +47,7 @@ export default function App() {
     y: NODES[DEPOT_NODE_ID].y,
   });
   const [courierAngle, setCourierAngle] = useState(0);
-  const [targetNodeId, setTargetNodeId] = useState(11);
+  const [targetNodeId, setTargetNodeId] = useState(DEPOT_NODE_ID);
   const [isMoving, setIsMoving] = useState(false);
   const [autoSim, setAutoSim] = useState(false);
 
@@ -65,14 +55,14 @@ export default function App() {
   const [battery, setBattery] = useState(100);
   const [score, setScore] = useState(0);
   const [satisfaction, setSatisfaction] = useState(100);
-  const [waveIndex, setWaveIndex] = useState(0);
   const [customOrderCount, setCustomOrderCount] = useState(1);
 
   const [blockedRoads, setBlockedRoads] = useState(() => new Set());
   const [trafficRoads, setTrafficRoads] = useState(() => new Set());
   const [interactionMode, setInteractionMode] = useState('route');
   const [showCompare, setShowCompare] = useState(false);
-  const [showHelp, setShowHelp] = useState(true);
+  const [showHelp, setShowHelp] = useState(false);
+  const [showRulesModal, setShowRulesModal] = useState(false);
   const [activeTab, setActiveTab] = useState('overview'); // 'overview' | 'system' | 'algorithms'
 
   // Add Delivery Request Form State
@@ -80,17 +70,36 @@ export default function App() {
   const [newOrderNode, setNewOrderNode] = useState(7);
   const [newOrderReward, setNewOrderReward] = useState(35);
   const [newOrderDeadline, setNewOrderDeadline] = useState(18);
+  const [highlightedOrderId, setHighlightedOrderId] = useState(null);
 
   const [eventMessage, setEventMessage] = useState({
     type: 'info',
-    text: 'EV Unit ready at Central Depot. Select a delivery request, click "+ Add Request" to inject new tasks, or enable Auto-Dispatch.',
+    text: 'Courier ready at Central Depot. Select a delivery request, click "+ Add Request" to add new tasks, or enable Auto-Dispatch.',
   });
 
   const [deliveries, setDeliveries] = useState(() =>
-    WAVES[0].map((d) => ({ ...d, status: 'pending' }))
+    INITIAL_DELIVERIES.map((d) => ({ ...d, status: 'pending' }))
   );
 
   const animFrameRef = useRef(null);
+  const orderRefs = useRef({});
+
+  useEffect(() => {
+    if (!highlightedOrderId) return;
+    const scrollTimer = setTimeout(() => {
+      const el = orderRefs.current[highlightedOrderId];
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      }
+    }, 40);
+    const clearTimer = setTimeout(() => {
+      setHighlightedOrderId(null);
+    }, 2000);
+    return () => {
+      clearTimeout(scrollTimer);
+      clearTimeout(clearTimer);
+    };
+  }, [highlightedOrderId]);
 
   useEffect(() => {
     return () => {
@@ -111,6 +120,11 @@ export default function App() {
 
   const hasExpiring = useMemo(
     () => deliveries.some((d) => d.status === 'expiring'),
+    [deliveries]
+  );
+
+  const hasDelivering = useMemo(
+    () => deliveries.some((d) => d.status === 'delivering'),
     [deliveries]
   );
 
@@ -139,13 +153,15 @@ export default function App() {
     return best;
   }, [floydMatrix, courierNodeId]);
 
-  // Syllabus DAA Advisors: 0/1 Knapsack (DP) + Backtracking Tour (powered by Floyd matrix)
+  // Two-stage optimizer: 0/1 Knapsack selects high-value subset -> Backtracking sequences the tour
   const advisor = useMemo(() => {
     const dp = dpKnapsackOrders(floydMatrix, courierNodeId, sortedPending, timeLeft);
+    const knapsackOrders = sortedPending.filter((d) => dp.chosenIds.includes(d.id));
+    const tourCandidates = knapsackOrders.length > 0 ? knapsackOrders : sortedPending;
     const backtracking = backtrackTour(
       floydMatrix,
       courierNodeId,
-      sortedPending,
+      tourCandidates,
       timeLeft,
       battery
     );
@@ -155,12 +171,12 @@ export default function App() {
       sortedPending,
       timeLeft
     );
-    return { dp, backtracking, benchmark };
+    return { dp, knapsackOrders, backtracking, benchmark };
   }, [floydMatrix, courierNodeId, sortedPending, timeLeft, battery]);
 
-  // Check game end states (wait for 2s expiring animation before finishing)
-  const allWavesCleared =
-    waveIndex >= WAVES.length - 1 && sortedPending.length === 0 && !hasExpiring;
+  // Check game end states (wait for 2s expiring/delivering animation before finishing)
+  const allOrdersCleared =
+    deliveries.length > 0 && sortedPending.length === 0 && !hasExpiring && !hasDelivering;
   const isTimeOut = timeLeft <= 0 && sortedPending.length > 0;
   const canReachAnyOrder = sortedPending.some((d) => {
     const timeCost = floydMatrix.dist[courierNodeId][d.nodeId];
@@ -173,8 +189,14 @@ export default function App() {
     nearestCharger.route.totalTime <= timeLeft &&
     courierNodeId !== nearestCharger.node.id;
   const isStranded =
-    !isMoving && !hasExpiring && sortedPending.length > 0 && !canReachAnyOrder && !canReachCharger;
-  const isGameOver = !isMoving && !hasExpiring && (allWavesCleared || isTimeOut || isStranded);
+    !isMoving &&
+    !hasExpiring &&
+    !hasDelivering &&
+    sortedPending.length > 0 &&
+    !canReachAnyOrder &&
+    !canReachCharger;
+  const isGameOver =
+    !isMoving && !hasExpiring && !hasDelivering && (allOrdersCleared || isTimeOut || isStranded);
 
   // Convert 'expiring' -> 'expired' after 2 seconds of node animation
   useEffect(() => {
@@ -187,21 +209,16 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [hasExpiring]);
 
-  // Auto-advance to next batch when current batch is cleared (after any expiring animation)
+  // Convert 'delivering' -> 'delivered' after 2 seconds of green node animation
   useEffect(() => {
-    if (isMoving || hasExpiring || sortedPending.length > 0) return;
-    if (waveIndex < WAVES.length - 1 && timeLeft > 0 && battery > 0) {
-      const nextWaveIdx = waveIndex + 1;
-      const nextOrders = WAVES[nextWaveIdx].map((d) => ({ ...d, status: 'pending' }));
-      setWaveIndex(nextWaveIdx);
-      setDeliveries((prev) => [...prev, ...nextOrders]);
-      setTargetNodeId(nextOrders[0].nodeId);
-      setEventMessage({
-        type: 'success',
-        text: `Batch ${waveIndex + 1} completed! Incoming Batch ${nextWaveIdx + 1} of ${WAVES.length} queued.`,
-      });
-    }
-  }, [isMoving, hasExpiring, sortedPending.length, waveIndex, timeLeft, battery]);
+    if (!hasDelivering) return;
+    const timer = setTimeout(() => {
+      setDeliveries((prev) =>
+        prev.map((d) => (d.status === 'delivering' ? { ...d, status: 'delivered' } : d))
+      );
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [hasDelivering]);
 
   const dispatchToRoute = useCallback(
     (routeToRun) => {
@@ -279,7 +296,7 @@ export default function App() {
               });
               return {
                 ...d,
-                status: 'delivered',
+                status: 'delivering',
                 deadline: Math.max(0, d.deadline - passTime),
               };
             }
@@ -310,9 +327,9 @@ export default function App() {
               .join(' & ');
             parts.push(`Completed Request ${labels} (+${gainedValue} value).`);
           }
-          if (recharged) parts.push(`Recharged +50% EV battery at ${destNode.name}.`);
-          if (expiredNames.length > 0) parts.push(`Request ${expiredNames.join(', ')} missed SLA deadline (-15% SLA).`);
-          if (parts.length === 0) parts.push(`EV Unit arrived at ${destNode.name} (${tripTime}m).`);
+          if (recharged) parts.push(`Recharged +50% battery at ${destNode.name}.`);
+          if (expiredNames.length > 0) parts.push(`Request ${expiredNames.join(', ')} missed deadline (-15% On-Time Rate).`);
+          if (parts.length === 0) parts.push(`Courier arrived at ${destNode.name} (${tripTime}m).`);
 
           setEventMessage({
             type:
@@ -338,8 +355,22 @@ export default function App() {
     if (!autoSim || isMoving || isGameOver || sortedPending.length === 0) return;
 
     const timer = setTimeout(() => {
-      // Recharge if battery is low
-      if (battery <= 28 && nearestCharger && nearestCharger.node.id !== courierNodeId) {
+      // Follow Knapsack-selected Backtracking tour first, else first Knapsack order or earliest-deadline order
+      const nextOrder =
+        advisor.backtracking.sequence[0] ||
+        advisor.knapsackOrders[0] ||
+        sortedPending[0];
+
+      const nextRoute = nextOrder ? floydMatrix.getPath(courierNodeId, nextOrder.nodeId) : null;
+      const needsCharge =
+        battery <= 28 ||
+        advisor.backtracking.sequence.length === 0 ||
+        !nextRoute ||
+        !nextRoute.reachable ||
+        nextRoute.totalBattery > battery;
+
+      // Smart recharge: charge if battery <= 28% OR current battery can't reach a valid tour/next order
+      if (needsCharge && nearestCharger && nearestCharger.node.id !== courierNodeId) {
         if (nearestCharger.route.totalBattery <= battery && nearestCharger.route.totalTime <= timeLeft) {
           setTargetNodeId(nearestCharger.node.id);
           dispatchToRoute(nearestCharger.route);
@@ -347,14 +378,10 @@ export default function App() {
         }
       }
 
-      // Follow Backtracking tour first, else earliest-deadline order
-      const nextOrder = advisor.backtracking.sequence[0] || sortedPending[0];
-
-      if (nextOrder) {
-        const route = floydMatrix.getPath(courierNodeId, nextOrder.nodeId);
-        if (route.reachable && route.totalBattery <= battery && route.totalTime <= timeLeft) {
+      if (nextOrder && nextRoute) {
+        if (nextRoute.reachable && nextRoute.totalBattery <= battery && nextRoute.totalTime <= timeLeft) {
           setTargetNodeId(nextOrder.nodeId);
-          dispatchToRoute(route);
+          dispatchToRoute(nextRoute);
         } else {
           setAutoSim(false);
         }
@@ -440,22 +467,29 @@ export default function App() {
     };
     setDeliveries((prev) => [...prev, newOrder]);
     setCustomOrderCount((c) => c + 1);
-    setTargetNodeId(newOrder.nodeId);
+    setHighlightedOrderId(id);
     setShowAddOrder(false);
     setEventMessage({
       type: 'info',
-      text: `Added Request ${id} at ${node.name} (Value: +${newOrder.reward}, SLA: ${newOrder.deadline}m). Queue & Optimizer updated.`,
+      text: `Added Request ${id} at ${node.name} (Value: +${newOrder.reward}, Deadline: ${newOrder.deadline}m). Queue & Optimizer updated.`,
     });
   };
 
   const handleAddRandomOrder = () => {
-    const validNodes = NODES.filter((n) => n.id !== courierNodeId && n.type !== 'depot');
+    const usedNodes = new Set(sortedPending.map((d) => d.nodeId));
+    const preferredNodes = NODES.filter(
+      (n) => n.id !== courierNodeId && n.type !== 'depot' && !usedNodes.has(n.id)
+    );
+    const validNodes =
+      preferredNodes.length > 0
+        ? preferredNodes
+        : NODES.filter((n) => n.id !== courierNodeId && n.type !== 'depot');
     const pick = validNodes[Math.floor(Math.random() * validNodes.length)];
     const routeTime = floydMatrix.dist[courierNodeId][pick.id];
     const travel = routeTime !== Infinity ? routeTime : 12;
     // Real-world pricing: base fee (10) + distance rate (3 per minute)
     const reward = 10 + travel * 3;
-    // Real-world SLA deadline: 1.6x shortest travel time (minimum 8m)
+    // Real-world deadline: 1.6x shortest travel time (minimum 8m)
     const deadline = Math.max(8, Math.ceil(travel * 1.6));
     const id = `R${customOrderCount}`;
 
@@ -464,10 +498,38 @@ export default function App() {
       { id, nodeId: pick.id, label: `Request ${id}`, reward, deadline, status: 'pending' },
     ]);
     setCustomOrderCount((c) => c + 1);
-    setTargetNodeId(pick.id);
+    setHighlightedOrderId(id);
     setEventMessage({
       type: 'info',
-      text: `New Request ${id} at ${pick.name} (Value: +${reward} = 10 + 3×${travel}m, SLA: ${deadline}m).`,
+      text: `Added sample Request ${id} at ${pick.name} (Value: +${reward}, Deadline: ${deadline}m). Queue & Optimizer recomputed.`,
+    });
+  };
+
+  const handleDeleteOrder = (orderId) => {
+    if (isMoving) return;
+    const removed = deliveries.find((d) => d.id === orderId);
+    const remainingPending = sortedPending.filter((d) => d.id !== orderId);
+    setDeliveries((prev) => prev.filter((d) => d.id !== orderId));
+    if (remainingPending.length === 0) {
+      setAutoSim(false);
+      setTargetNodeId(courierNodeId);
+    } else if (removed && targetNodeId === removed.nodeId) {
+      setTargetNodeId(remainingPending[0].nodeId);
+    }
+    setEventMessage({
+      type: 'info',
+      text: `Deleted Request ${orderId}. Queue, 0/1 Knapsack & Backtracking route recomputed.`,
+    });
+  };
+
+  const handleClearAllOrders = () => {
+    if (isMoving || sortedPending.length === 0) return;
+    setAutoSim(false);
+    setDeliveries((prev) => prev.filter((d) => d.status !== 'pending'));
+    setTargetNodeId(courierNodeId);
+    setEventMessage({
+      type: 'info',
+      text: 'Cleared all active requests and reset route. Click "Fill Sample" or "+ Add Request" to add new ones.',
     });
   };
 
@@ -478,16 +540,15 @@ export default function App() {
     setCourierNodeId(DEPOT_NODE_ID);
     setCourierPos({ x: NODES[DEPOT_NODE_ID].x, y: NODES[DEPOT_NODE_ID].y });
     setCourierAngle(0);
-    setTargetNodeId(11);
+    setTargetNodeId(DEPOT_NODE_ID);
     setTimeLeft(75);
     setBattery(100);
     setScore(0);
     setSatisfaction(100);
-    setWaveIndex(0);
     setCustomOrderCount(1);
     setBlockedRoads(new Set());
     setTrafficRoads(new Set());
-    setDeliveries(WAVES[0].map((d) => ({ ...d, status: 'pending' })));
+    setDeliveries(INITIAL_DELIVERIES.map((d) => ({ ...d, status: 'pending' })));
     setEventMessage({
       type: 'info',
       text: 'Dispatch cycle reset at Central Depot. Select a request or enable Auto-Dispatch.',
@@ -516,30 +577,53 @@ export default function App() {
           </div>
           <div>
             <h1>Clockwork Courier</h1>
-            <p className="subtitle">Smart City EV Dispatch & Route Optimization System</p>
+            <p className="subtitle">Smart City Courier Dispatch & Route Optimization System</p>
           </div>
         </div>
 
-        <nav className="main-tabs" role="tablist" aria-label="Main sections">
+        <div className="top-nav-right">
+          <nav className="main-tabs" role="tablist" aria-label="Main sections">
+            <button
+              className={`main-tab ${activeTab === 'overview' ? 'active' : ''}`}
+              onClick={() => setActiveTab('overview')}
+            >
+              1. What the System Is
+            </button>
+            <button
+              className={`main-tab ${activeTab === 'system' ? 'active' : ''}`}
+              onClick={() => setActiveTab('system')}
+            >
+              2. Dispatch System
+            </button>
+            <button
+              className={`main-tab ${activeTab === 'algorithms' ? 'active' : ''}`}
+              onClick={() => setActiveTab('algorithms')}
+            >
+              3. How Algorithms Work
+            </button>
+            <button
+              className={`main-tab ${activeTab === 'datastructures' ? 'active' : ''}`}
+              onClick={() => setActiveTab('datastructures')}
+            >
+              4. Data Structures Used
+            </button>
+            <button
+              className={`main-tab ${activeTab === 'team' ? 'active' : ''}`}
+              onClick={() => setActiveTab('team')}
+            >
+              5. Team Info
+            </button>
+          </nav>
+
           <button
-            className={`main-tab ${activeTab === 'overview' ? 'active' : ''}`}
-            onClick={() => setActiveTab('overview')}
+            className="btn-info-icon"
+            onClick={() => setShowRulesModal(true)}
+            title="System Rules & Calculations"
+            aria-label="System Rules and Calculations"
           >
-            1. What the System Is
+            <Info size={18} />
           </button>
-          <button
-            className={`main-tab ${activeTab === 'system' ? 'active' : ''}`}
-            onClick={() => setActiveTab('system')}
-          >
-            2. Dispatch System
-          </button>
-          <button
-            className={`main-tab ${activeTab === 'algorithms' ? 'active' : ''}`}
-            onClick={() => setActiveTab('algorithms')}
-          >
-            3. How Algorithms Work
-          </button>
-        </nav>
+        </div>
       </header>
 
       {activeTab === 'overview' && (
@@ -551,13 +635,17 @@ export default function App() {
 
       {activeTab === 'algorithms' && <AlgorithmsGuideTab />}
 
+      {activeTab === 'datastructures' && <DataStructuresTab />}
+
+      {activeTab === 'team' && <TeamInfoTab />}
+
       {activeTab === 'system' && (
         <>
-          {/* Live Fleet Telemetry HUD */}
-          <div className="top-bar hud-subbar">
+          {/* Mobile/Tablet Telemetry HUD (hidden on desktop/laptop where it lives in right sidebar) */}
+          <div className="top-bar hud-subbar mobile-hud-only">
             <div className="batch-label">
-              <strong>Batch {waveIndex + 1}/{WAVES.length}</strong>
-              <span className="subtitle">Live EV Telemetry</span>
+              <strong>{sortedPending.length} Active Orders</strong>
+              <span className="subtitle">Live Courier Status</span>
             </div>
 
             <div className="hud-stats">
@@ -572,7 +660,7 @@ export default function App() {
               <div className={`stat-pill ${battery <= 25 ? 'stat-danger' : ''}`}>
                 <BatteryCharging size={16} className="stat-icon green" />
                 <div>
-                  <span className="stat-label">EV Battery</span>
+                  <span className="stat-label">Battery</span>
                   <span className="stat-value">{battery}%</span>
                 </div>
               </div>
@@ -588,7 +676,7 @@ export default function App() {
               <div className="stat-pill">
                 <Smile size={16} className="stat-icon primary" />
                 <div>
-                  <span className="stat-label">SLA On-Time</span>
+                  <span className="stat-label">On-Time Rate</span>
                   <span className="stat-value">{satisfaction}%</span>
                 </div>
               </div>
@@ -597,13 +685,17 @@ export default function App() {
                 className={`btn-sim ${autoSim ? 'active' : ''}`}
                 onClick={() => setAutoSim((s) => !s)}
                 disabled={isGameOver}
-                title="Toggle Automated EV Dispatch"
+                title="Toggle Automated Courier Dispatch"
               >
                 {autoSim ? <Pause size={15} /> : <Bot size={15} />}
                 <span>{autoSim ? 'Pause Auto' : 'Auto-Dispatch'}</span>
               </button>
 
-              <button className="btn-reset" onClick={() => setShowHelp((h) => !h)} title="System Overview">
+              <button
+                className={`btn-reset ${showHelp ? 'active-toggle' : ''}`}
+                onClick={() => setShowHelp((h) => !h)}
+                title="Toggle System Overview"
+              >
                 <HelpCircle size={15} />
                 <span className="hide-mobile">Overview</span>
               </button>
@@ -614,35 +706,6 @@ export default function App() {
               </button>
             </div>
           </div>
-
-          {/* System Overview */}
-      {showHelp && (
-        <section className="onboarding-banner">
-          <div className="onboarding-steps">
-            <div className="onboard-step">
-              <span className="step-num">1</span>
-              <div>
-                <strong>Select or Automate:</strong> Choose any delivery request or enable <strong>Auto-Dispatch</strong> to let the optimizer route the EV from Depot.
-              </div>
-            </div>
-            <div className="onboard-step">
-              <span className="step-num">2</span>
-              <div>
-                <strong>Dynamic Requests:</strong> Click <strong>+ Add Request</strong> anytime to inject new delivery tasks with custom SLA deadlines.
-              </div>
-            </div>
-            <div className="onboard-step">
-              <span className="step-num">3</span>
-              <div>
-                <strong>Road Incidents:</strong> Click any road to simulate a <strong>Blockage</strong> or <strong>2× Traffic</strong>—Floyd-Warshall updates all shortest paths live.
-              </div>
-            </div>
-          </div>
-          <button className="btn-close-guide" onClick={() => setShowHelp(false)} aria-label="Dismiss overview">
-            <X size={16} />
-          </button>
-        </section>
-      )}
 
       {/* Live Event Banner */}
       <div className={`event-banner ${eventMessage.type}`}>
@@ -704,8 +767,70 @@ export default function App() {
           />
         </section>
 
-        {/* Right: Dispatch, Orders (+ Add Order) & DAA Advisor */}
+        {/* Right: Telemetry (Desktop), Dispatch & Optimizer */}
         <aside className="side-panel">
+          {/* Desktop/Laptop Compact Telemetry Card */}
+          <div className="card side-hud-card desktop-hud-only">
+            <div className="side-hud-grid">
+              <div className="stat-pill">
+                <Clock size={15} className="stat-icon primary" />
+                <div>
+                  <span className="stat-label">Fleet Window</span>
+                  <span className="stat-value">{timeLeft}m</span>
+                </div>
+              </div>
+
+              <div className={`stat-pill ${battery <= 25 ? 'stat-danger' : ''}`}>
+                <BatteryCharging size={15} className="stat-icon green" />
+                <div>
+                  <span className="stat-label">Battery</span>
+                  <span className="stat-value">{battery}%</span>
+                </div>
+              </div>
+
+              <div className="stat-pill">
+                <Sparkles size={15} className="stat-icon amber" />
+                <div>
+                  <span className="stat-label">Value Delivered</span>
+                  <span className="stat-value">{score}</span>
+                </div>
+              </div>
+
+              <div className="stat-pill">
+                <Smile size={15} className="stat-icon primary" />
+                <div>
+                  <span className="stat-label">On-Time Rate</span>
+                  <span className="stat-value">{satisfaction}%</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="side-hud-actions">
+              <button
+                className={`btn-sim ${autoSim ? 'active' : ''}`}
+                onClick={() => setAutoSim((s) => !s)}
+                disabled={isGameOver}
+                title="Toggle Automated Courier Dispatch"
+              >
+                {autoSim ? <Pause size={14} /> : <Bot size={14} />}
+                <span>{autoSim ? 'Pause Auto' : 'Auto-Dispatch'}</span>
+              </button>
+
+              <button
+                className={`btn-reset ${showHelp ? 'active-toggle' : ''}`}
+                onClick={() => setShowHelp((h) => !h)}
+                title="Toggle System Overview"
+              >
+                <HelpCircle size={14} />
+                <span>Overview</span>
+              </button>
+
+              <button className="btn-reset" onClick={handleReset} title="Reset dispatch cycle">
+                <RotateCcw size={14} />
+                <span>Reset</span>
+              </button>
+            </div>
+          </div>
           {battery <= 30 && nearestCharger && courierNodeId !== nearestCharger.node.id && (
             <div className="low-battery-alert">
               <AlertTriangle size={16} />
@@ -768,7 +893,7 @@ export default function App() {
                 >
                   <Play size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
                   {isMoving
-                    ? 'EV En Route...'
+                    ? 'Courier En Route...'
                     : activeRoute.path.length < 2
                     ? 'At Destination — Select Next Request'
                     : !hasEnoughBattery
@@ -776,8 +901,8 @@ export default function App() {
                     : !hasEnoughTime
                     ? 'Insufficient Fleet Window'
                     : targetOrder
-                    ? `Dispatch EV for Request ${targetOrder.id} (+${targetOrder.reward})`
-                    : 'Dispatch EV Unit'}
+                    ? `Dispatch Courier for Request ${targetOrder.id} (+${targetOrder.reward})`
+                    : 'Dispatch Courier'}
                 </button>
               </div>
             ) : (
@@ -787,8 +912,112 @@ export default function App() {
             )}
           </div>
 
-          {/* Active Requests + Add Request */}
+          {/* Route & Dispatch Optimizer (placed right below Dispatch so Follow is always visible without scrolling) */}
           <div className="card">
+            <div className="card-header">
+              <h2>
+                <Cpu size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
+                Route & Dispatch Optimizer
+              </h2>
+              <button className="btn-link" onClick={() => setShowCompare((s) => !s)}>
+                <BarChart3 size={13} /> {showCompare ? 'Hide' : 'Compare'}
+              </button>
+            </div>
+
+            <div className="advisor-grid">
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag dp">0/1 Knapsack</span>
+                  <span className="algo-desc">
+                    Best Subset: {advisor.dp.chosenIds.join(', ') || 'None'} (Max {advisor.dp.maxReward} points)
+                  </span>
+                </div>
+              </div>
+
+              <div className="advisor-row">
+                <div>
+                  <span className="algo-tag bt">Backtracking</span>
+                  <span className="algo-desc">
+                    {advisor.backtracking.sequence.length > 0
+                      ? `Optimal Tour: ${advisor.backtracking.sequence.map((d) => d.id).join(' → ')} (${advisor.backtracking.bestReward} points)`
+                      : 'No valid multi-stop tour'}
+                  </span>
+                </div>
+              </div>
+
+              {(() => {
+                const bestOrder = advisor.backtracking.sequence[0] || advisor.knapsackOrders[0];
+                const bestOrderBat = bestOrder ? floydMatrix.bat[courierNodeId][bestOrder.nodeId] : Infinity;
+                const shouldChargeFirst =
+                  nearestCharger &&
+                  nearestCharger.node.id !== courierNodeId &&
+                  nearestCharger.route.totalBattery <= battery &&
+                  nearestCharger.route.totalTime <= timeLeft &&
+                  (battery <= 28 || advisor.backtracking.sequence.length === 0 || bestOrderBat > battery);
+
+                if (shouldChargeFirst) {
+                  return (
+                    <button
+                      className="btn-primary"
+                      style={{ marginTop: 4 }}
+                      onClick={() => setTargetNodeId(nearestCharger.node.id)}
+                    >
+                      Recharge First at {nearestCharger.node.short} (+50% ⚡)
+                    </button>
+                  );
+                }
+
+                if (!bestOrder) return null;
+
+                return (
+                  <button
+                    className="btn-primary"
+                    style={{ marginTop: 4 }}
+                    onClick={() => setTargetNodeId(bestOrder.nodeId)}
+                  >
+                    Follow Best Combined Route ({bestOrder.id})
+                  </button>
+                );
+              })()}
+            </div>
+
+            {showCompare && (
+              <div className="compare-box">
+                <div className="compare-title">Syllabus Efficiency Comparison</div>
+                <table className="compare-table">
+                  <thead>
+                    <tr>
+                      <th>Problem</th>
+                      <th>Fast (Syllabus)</th>
+                      <th>Slow (Naive)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Order Batch</td>
+                      <td>
+                        0/1 Knapsack O(nT): {advisor.benchmark.dp.reward} points ({advisor.benchmark.dp.timeMs}ms)
+                      </td>
+                      <td>
+                        Brute-Force O(2ⁿ): {advisor.benchmark.bruteForce.reward} points ({advisor.benchmark.bruteForce.timeMs}ms)
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>Next Urgent</td>
+                      <td>Min-Heap O(log n): Order {advisor.benchmark.heapTop}</td>
+                      <td>Bubble/Selection Sort O(n²)</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+        </aside>
+      </main>
+
+      {/* Active Requests: Full-Width Horizontal Strip of Vertical Request Bars */}
+      <section className="card active-requests-strip">
             <div className="card-header">
               <h2>Active Requests ({sortedPending.length})</h2>
               <div className="header-actions">
@@ -796,9 +1025,17 @@ export default function App() {
                   className="btn-mini"
                   onClick={handleAddRandomOrder}
                   disabled={isGameOver}
-                  title="Simulate incoming delivery request using distance-based pricing"
+                  title="Add a sample request with random and sensible values"
                 >
-                  <Shuffle size={12} /> Incoming
+                  <Shuffle size={12} /> Fill Sample
+                </button>
+                <button
+                  className="btn-mini danger-outline"
+                  onClick={handleClearAllOrders}
+                  disabled={isMoving || sortedPending.length === 0}
+                  title="Delete all active requests"
+                >
+                  <Trash2 size={12} /> Clear All
                 </button>
                 <button
                   className="btn-mini primary-fill"
@@ -811,7 +1048,7 @@ export default function App() {
             </div>
 
             {showAddOrder && (
-              <form className="add-order-form" onSubmit={handleAddCustomOrder}>
+              <form className="add-order-form add-order-inline" onSubmit={handleAddCustomOrder}>
                 <div className="form-row">
                   <label>
                     Destination
@@ -829,7 +1066,7 @@ export default function App() {
                 </div>
                 <div className="form-row two-col">
                   <label>
-                    Reward (pts)
+                    Reward (points)
                     <input
                       type="number"
                       min="5"
@@ -866,6 +1103,12 @@ export default function App() {
             )}
 
             <div className="delivery-list">
+              {sortedPending.length === 0 && (
+                <div className="empty-deliveries">
+                  No active requests. Click <strong>Fill Sample</strong> or <strong>+ Add Request</strong> to add one.
+                </div>
+              )}
+
               {sortedPending.map((d) => {
                 const node = NODES[d.nodeId];
                 const tripTime = floydMatrix.dist[courierNodeId][d.nodeId];
@@ -874,119 +1117,222 @@ export default function App() {
                 const willMiss = !reachable || tripTime > d.deadline;
 
                 return (
-                  <button
+                  <div
                     key={d.id}
-                    className={`delivery-item ${isSelected ? 'selected' : ''}`}
-                    onClick={() => setTargetNodeId(d.nodeId)}
-                    disabled={isMoving}
+                    ref={(el) => {
+                      if (el) orderRefs.current[d.id] = el;
+                      else delete orderRefs.current[d.id];
+                    }}
+                    className={`delivery-item ${isSelected ? 'selected' : ''} ${highlightedOrderId === d.id ? 'newly-added' : ''}`}
+                    onClick={() => !isMoving && setTargetNodeId(d.nodeId)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (!isMoving && (e.key === 'Enter' || e.key === ' ')) {
+                        e.preventDefault();
+                        setTargetNodeId(d.nodeId);
+                      }
+                    }}
                   >
-                    <div className="delivery-left">
+                    <div className="delivery-bar-top">
                       <span className="order-badge">{d.id}</span>
-                      <div>
-                        <div className="order-title">{node.name}</div>
-                        <div className={`order-meta ${willMiss ? 'text-danger' : ''}`}>
-                          Due in {d.deadline}m · Trip:{' '}
-                          {reachable ? `${tripTime}m` : 'Blocked'}
-                        </div>
+                      <button
+                        type="button"
+                        className="btn-delete-req"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteOrder(d.id);
+                        }}
+                        disabled={isMoving}
+                        title={`Delete Request ${d.id}`}
+                        aria-label={`Delete Request ${d.id}`}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+
+                    <div className="delivery-bar-body">
+                      <div className="order-title">{node.name}</div>
+                      <div className={`order-meta ${willMiss ? 'text-danger' : ''}`}>
+                        Due: {d.deadline}m · Trip: {reachable ? `${tripTime}m` : 'Blocked'}
                       </div>
                     </div>
-                    <div className="delivery-right">
-                      <span className="reward-tag">+{d.reward} val</span>
+
+                    <div className="delivery-bar-foot">
+                      <span className="reward-tag">+{d.reward} value</span>
                       <span className="status-tag">{isSelected ? 'Selected' : 'Select'}</span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
-
-              {completedDeliveries.length > 0 && (
-                <div className="history-pills">
-                  {completedDeliveries.map((d) => (
-                    <span key={d.id} className={`history-pill ${d.status}`}>
-                      {d.status === 'delivered' ? <CheckCircle2 size={11} /> : <X size={11} />}{' '}
-                      Order {d.id} ({d.status})
-                    </span>
-                  ))}
-                </div>
-              )}
             </div>
-          </div>
 
-          {/* Simplified Syllabus DAA Advisor */}
-          <div className="card">
-            <div className="card-header">
-              <h2>
-                <Cpu size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
-                Route & Dispatch Optimizer
-              </h2>
-              <button className="btn-link" onClick={() => setShowCompare((s) => !s)}>
-                <BarChart3 size={13} /> {showCompare ? 'Hide' : 'Compare'}
+            {completedDeliveries.length > 0 && (
+              <div className="history-pills" style={{ marginTop: 12 }}>
+                {completedDeliveries.map((d) => (
+                  <span key={d.id} className={`history-pill ${d.status}`}>
+                    {d.status === 'delivered' ? <CheckCircle2 size={11} /> : <X size={11} />}{' '}
+                    Order {d.id} ({d.status})
+                  </span>
+                ))}
+              </div>
+            )}
+      </section>
+        </>
+      )}
+
+      {/* System Overview Modal */}
+      {showHelp && (
+        <div className="modal-backdrop" onClick={() => setShowHelp(false)}>
+          <div className="modal-card rules-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="rules-modal-header">
+              <div className="rules-title-wrap">
+                <span className="rules-icon-badge">
+                  <HelpCircle size={18} />
+                </span>
+                <h2>System Overview</h2>
+              </div>
+              <button
+                className="btn-close-guide"
+                onClick={() => setShowHelp(false)}
+                aria-label="Close overview"
+              >
+                <X size={18} />
               </button>
             </div>
 
-            <div className="advisor-grid">
-              <div className="advisor-row">
-                <div>
-                  <span className="algo-tag bt">Backtracking</span>
-                  <span className="algo-desc">
-                    {advisor.backtracking.sequence.length > 0
-                      ? `Tour: ${advisor.backtracking.sequence.map((d) => d.id).join(' → ')} (${advisor.backtracking.bestReward} pts)`
-                      : 'No valid multi-stop tour'}
-                  </span>
+            <div className="rules-list">
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>1. Select or Automate</strong>
+                  <span className="rule-pill">Manual / Auto</span>
                 </div>
-                {advisor.backtracking.sequence.length > 0 && (
-                  <button
-                    className="btn-mini"
-                    onClick={() => setTargetNodeId(advisor.backtracking.sequence[0].nodeId)}
-                  >
-                    Follow
-                  </button>
-                )}
+                <p>
+                  Choose any delivery request or click <strong>Follow Best Combined Route</strong>, or enable{' '}
+                  <strong>Auto-Dispatch</strong> to let the optimizer route the courier from Depot.
+                </p>
               </div>
 
-              <div className="advisor-row">
-                <div>
-                  <span className="algo-tag dp">0/1 Knapsack</span>
-                  <span className="algo-desc">
-                    Max {advisor.dp.maxReward} pts ({advisor.dp.chosenIds.join(', ') || 'None'})
-                  </span>
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>2. Dynamic Requests</strong>
+                  <span className="rule-pill green">Live Recompute</span>
                 </div>
+                <p>
+                  Click <strong>+ Add Request</strong>, <strong>Fill Sample</strong>, or delete requests anytime—Merge Sort,
+                  0/1 Knapsack, and Backtracking update automatically.
+                </p>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>3. Road Incidents &amp; Map Controls</strong>
+                  <span className="rule-pill amber">Floyd-Warshall</span>
+                </div>
+                <p>
+                  Click any road to simulate a <strong>Blockage</strong> or <strong>2× Traffic</strong>, and use the
+                  top-right zoom controls or mouse wheel to zoom and pan the 30-node city map.
+                </p>
               </div>
             </div>
-
-            {showCompare && (
-              <div className="compare-box">
-                <div className="compare-title">Syllabus Efficiency Comparison</div>
-                <table className="compare-table">
-                  <thead>
-                    <tr>
-                      <th>Problem</th>
-                      <th>Fast (Syllabus)</th>
-                      <th>Slow (Naive)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>Order Batch</td>
-                      <td>
-                        0/1 Knapsack O(nT): {advisor.benchmark.dp.reward}pt ({advisor.benchmark.dp.timeMs}ms)
-                      </td>
-                      <td>
-                        Brute-Force O(2ⁿ): {advisor.benchmark.bruteForce.reward}pt ({advisor.benchmark.bruteForce.timeMs}ms)
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>Next Urgent</td>
-                      <td>Min-Heap O(log n): Order {advisor.benchmark.heapTop}</td>
-                      <td>Bubble/Selection Sort O(n²)</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            )}
           </div>
-        </aside>
-      </main>
-        </>
+        </div>
+      )}
+
+      {/* System Rules & Calculations Modal */}
+      {showRulesModal && (
+        <div className="modal-backdrop" onClick={() => setShowRulesModal(false)}>
+          <div className="modal-card rules-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="rules-modal-header">
+              <div className="rules-title-wrap">
+                <span className="rules-icon-badge">
+                  <Info size={18} />
+                </span>
+                <h2>System Rules & Calculations</h2>
+              </div>
+              <button
+                className="btn-close-guide"
+                onClick={() => setShowRulesModal(false)}
+                aria-label="Close rules"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="rules-list">
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>1. Sample Request Pricing &amp; Value</strong>
+                  <span className="rule-pill">10 + 3×time</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Reward Formula:</strong> <code>Value = 10 + 3 × travelTime</code> (uses <code>12m</code> fallback if blocked).</li>
+                  <li><strong>Deadline Formula:</strong> <code>Deadline = max(8, ceil(1.6 × travelTime))</code>.</li>
+                  <li><strong>Score:</strong> Each delivered request adds its <code>reward</code> to <em>Value Delivered</em>.</li>
+                </ul>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>2. Fleet Window &amp; Deadlines</strong>
+                  <span className="rule-pill">75m Cycle</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Window Update:</strong> <code>timeLeft = max(0, timeLeft - tripTime)</code> from <code>75m</code>.</li>
+                  <li><strong>Deadline Decay:</strong> All pending requests update via <code>deadline = deadline - tripTime</code>.</li>
+                  <li><strong>Along-the-Way:</strong> Intermediate nodes passed with <code>arrivalTime ≤ deadline</code> are delivered en route.</li>
+                </ul>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>3. Battery Drain &amp; Smart Charging</strong>
+                  <span className="rule-pill green">+50% ⚡</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Drain Formula:</strong> Standard roads drain <code>2% / min</code> (shortcuts: <code>7%</code> for 4m, <code>9%</code> for 5m).</li>
+                  <li><strong>Recharge Formula:</strong> Stopping at <code>CHG1–CHG4</code> sets <code>battery = min(100, battery + 50)</code>.</li>
+                  <li><strong>Smart Charge Trigger:</strong> Recommends charging when <code>battery ≤ 28%</code>, no tour is feasible, or <code>nextBattery &gt; battery</code>.</li>
+                </ul>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>4. Traffic, Blockages &amp; Floyd-Warshall</strong>
+                  <span className="rule-pill amber">2× Time · 1.5× Battery</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Block Road:</strong> Edge removed (<code>cost = ∞</code>); 30-node matrix recomputes live.</li>
+                  <li><strong>Traffic (2×):</strong> <code>edgeTime = baseTime × 2</code> and <code>edgeBattery = round(baseBattery × 1.5)</code>.</li>
+                  <li><strong>Shortest Path Relaxation:</strong> <code>dist[i][j] = min(dist[i][j], dist[i][k] + dist[k][j])</code> in <code>O(V³)</code>.</li>
+                </ul>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>5. Optimization Pipeline Formulas</strong>
+                  <span className="rule-pill">Merge → Knapsack → Backtrack</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Merge Sort (<code>O(n log n)</code>):</strong> Sorts pending requests by ascending <code>deadline</code> (tie-break: higher <code>reward</code>).</li>
+                  <li><strong>0/1 Knapsack (<code>O(n · T)</code>):</strong> <code>dp[i][t] = max(dp[i-1][t], dp[i-1][t - cost] + reward)</code> where <code>cost = dist[curr][node]</code> if <code>≤ deadline</code> else <code>∞</code>.</li>
+                  <li><strong>Backtracking (7-stop cap):</strong> Sequences Knapsack's subset; prunes if <code>nextTime &gt; deadline</code>, <code>nextTime &gt; timeLeft</code>, or <code>nextBat &gt; battery</code>.</li>
+                </ul>
+              </div>
+
+              <div className="rule-item">
+                <div className="rule-head">
+                  <strong>6. On-Time Rate &amp; Missed Deadlines</strong>
+                  <span className="rule-pill danger">-15% Missed</span>
+                </div>
+                <ul className="rule-bullets">
+                  <li><strong>Missed Condition:</strong> Triggers if <code>remainingDeadline ≤ 0</code>, passed late, or <code>dist[dest][node] &gt; remainingDeadline</code>.</li>
+                  <li><strong>Penalty Formula:</strong> Plays a 2s red animation and updates <code>On-Time Rate = max(0, rate - 15%)</code>.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Dispatch Cycle Summary Modal */}
@@ -997,18 +1343,18 @@ export default function App() {
               <Trophy size={28} />
             </div>
             <h2>
-              {allWavesCleared
+              {allOrdersCleared
                 ? 'Dispatch Cycle Complete'
                 : isTimeOut
                 ? 'Fleet Window Closed'
-                : 'EV Range Exceeded'}
+                : 'Battery Range Exceeded'}
             </h2>
             <p className="modal-subtitle">
-              {allWavesCleared
-                ? 'All 3 delivery batches processed across the 20-node smart city network.'
+              {allOrdersCleared
+                ? 'All delivery requests processed across the 30-node smart city network.'
                 : isTimeOut
                 ? 'The 75-minute operational fleet window has ended.'
-                : 'Remaining EV battery is insufficient to reach pending requests or a charging station.'}
+                : 'Remaining battery is insufficient to reach pending requests or a charging station.'}
             </p>
 
             <div className="modal-stats">
@@ -1017,7 +1363,7 @@ export default function App() {
                 <strong>{score}</strong>
               </div>
               <div className="modal-stat">
-                <span>SLA On-Time</span>
+                <span>On-Time Rate</span>
                 <strong>{satisfaction}%</strong>
               </div>
               <div className="modal-stat">
