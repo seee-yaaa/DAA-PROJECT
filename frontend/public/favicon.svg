@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- Map ground #F3F5F2 -->
+  <rect width="32" height="32" rx="8" fill="#F3F5F2" stroke="#CBD5E1" stroke-width="1" />
+  <!-- Clockwork Canal #B9DDEB -->
+  <rect x="17.5" y="1" width="4.5" height="30" fill="#B9DDEB" />
+  <!-- City roads #D5D9DC -->
+  <g stroke="#CBD5E1" stroke-width="2.2" stroke-linecap="round">
+    <line x1="7" y1="9" x2="25" y2="9" />
+    <line x1="7" y1="23" x2="25" y2="23" />
+    <line x1="7" y1="9" x2="7" y2="23" />
+    <line x1="25" y1="9" x2="25" y2="23" />
+  </g>
+  <!-- Highlighted primary route #3977E8 -->
+  <path d="M 7 23 L 15 23 L 25 9" fill="none" stroke="#3977E8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Depot start node (#3977E8) -->
+  <circle cx="7" cy="23" r="3" fill="#3977E8" stroke="#FFFFFF" stroke-width="1.2" />
+  <!-- Charger waypoint (#10B981) -->
+  <circle cx="15" cy="23" r="2.7" fill="#10B981" stroke="#FFFFFF" stroke-width="1.1" />
+  <!-- Amber delivery destination (#F59E0B) -->
+  <circle cx="25" cy="9" r="3.6" fill="#F59E0B" stroke="#FFFFFF" stroke-width="1.3" />
+</svg>
