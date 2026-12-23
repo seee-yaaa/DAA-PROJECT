@@ -5,8 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import viteConfig from '../../vite.config.js';
 import {
+  SIMULATION_STATES,
   buildFloydAdapter,
   buildOptimizePayload,
+  deriveSimulationState,
   evaluateSimulationFeasibility,
   fetchOptimization,
   shouldReoptimizeAfterTrip,
@@ -712,4 +714,433 @@ test('evaluateSimulationFeasibility: filters stale/infeasible backtracking & kna
     timeLeft: 75,
   });
   assert.equal(resStale.bestOrder.id, 'OK');
+});
+
+test('deriveSimulationState: Ready, Running, Pausing, and Paused transitions with explicit hasStarted', () => {
+  // Initial loading state before first optimization completes -> Ready, but Start disabled
+  const initialLoading = deriveSimulationState({
+    optStatus: 'loading',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: false,
+    pendingCount: 10,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(initialLoading.status, SIMULATION_STATES.READY);
+  assert.equal(initialLoading.primaryAction, 'start');
+  assert.equal(initialLoading.primaryLabel, 'Start Simulation');
+  assert.equal(initialLoading.canStart, false);
+  assert.equal(initialLoading.canManualDispatch, false);
+  assert.equal(initialLoading.canReset, true);
+
+  // Ready state once optimization succeeds (even if a manual action happened before Start, hasStarted=false keeps Ready)
+  const readyState = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: false,
+    pendingCount: 10,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(readyState.status, SIMULATION_STATES.READY);
+  assert.equal(readyState.canStart, true);
+  assert.equal(readyState.canPause, false);
+  assert.equal(readyState.canResume, false);
+  assert.equal(readyState.canManualDispatch, true);
+
+  // Running state (including during active leg animation and between-leg loading)
+  const runningAnimating = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: true,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 8,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(runningAnimating.status, SIMULATION_STATES.RUNNING);
+  assert.equal(runningAnimating.primaryAction, 'pause');
+  assert.equal(runningAnimating.primaryLabel, 'Pause');
+  assert.equal(runningAnimating.canPause, true);
+  assert.equal(runningAnimating.canManualDispatch, false);
+
+  const runningReoptimizing = deriveSimulationState({
+    optStatus: 'loading',
+    autoSim: true,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 7,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(runningReoptimizing.status, SIMULATION_STATES.RUNNING);
+  assert.equal(runningReoptimizing.canPause, true);
+
+  // Pausing state: user clicked Pause while leg animation is still finishing (isPausing=true)
+  const pausingState = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: true,
+    isPausing: true,
+    hasStarted: true,
+    pendingCount: 8,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(pausingState.status, SIMULATION_STATES.PAUSING);
+  assert.equal(pausingState.primaryAction, 'none');
+  assert.equal(pausingState.primaryLabel, 'Pausing…');
+  assert.equal(pausingState.canStart, false);
+  assert.equal(pausingState.canPause, false);
+  assert.equal(pausingState.canResume, false);
+  assert.equal(pausingState.canManualDispatch, false);
+
+  // Once animation settles (isMoving=false, isPausing=false), transitions cleanly to Paused
+  const pausedState = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 7,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(pausedState.status, SIMULATION_STATES.PAUSED);
+  assert.equal(pausedState.primaryAction, 'resume');
+  assert.equal(pausedState.primaryLabel, 'Resume Simulation');
+  assert.equal(pausedState.canResume, true);
+  assert.equal(pausedState.canManualDispatch, true);
+
+  // Paused while re-optimizing after a manual dispatch: Resume waits until fresh optimization is ready
+  const pausedRefreshing = deriveSimulationState({
+    optStatus: 'loading',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 6,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(pausedRefreshing.status, SIMULATION_STATES.PAUSED);
+  assert.equal(pausedRefreshing.canResume, false);
+  assert.equal(pausedRefreshing.canManualDispatch, false);
+});
+
+test('deriveSimulationState: Completed, No Feasible Deliveries, Error, and overlap precedence', () => {
+  // Completed takes precedence over isGameOver and autoSim when pendingCount === 0
+  const completedState = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 0,
+    isGameOver: true,
+    canDispatchNext: false,
+  });
+  assert.equal(completedState.status, SIMULATION_STATES.COMPLETED);
+  assert.equal(completedState.primaryAction, 'none');
+  assert.equal(completedState.canStart, false);
+  assert.equal(completedState.canResume, false);
+  assert.equal(completedState.canManualDispatch, false);
+  assert.equal(completedState.canReset, true);
+
+  // No Feasible Deliveries takes precedence over Running and Paused when pendingCount > 0 and no work is feasible
+  const noFeasibleFromRunning = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 3,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(noFeasibleFromRunning.status, SIMULATION_STATES.NO_FEASIBLE_DELIVERIES);
+  assert.equal(noFeasibleFromRunning.primaryAction, 'none');
+  assert.equal(noFeasibleFromRunning.canManualDispatch, false);
+
+  const noFeasibleGameOver = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 2,
+    isGameOver: true,
+    canDispatchNext: true,
+  });
+  assert.equal(noFeasibleGameOver.status, SIMULATION_STATES.NO_FEASIBLE_DELIVERIES);
+
+  // Error takes highest precedence over Running, Pausing, Completed, and No Feasible Deliveries
+  const errorOverRunning = deriveSimulationState({
+    optStatus: 'error',
+    autoSim: true,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 5,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(errorOverRunning.status, SIMULATION_STATES.ERROR);
+  assert.equal(errorOverRunning.primaryAction, 'none');
+  assert.equal(errorOverRunning.canStart, false);
+  assert.equal(errorOverRunning.canPause, false);
+  assert.equal(errorOverRunning.canResume, false);
+  assert.equal(errorOverRunning.canManualDispatch, false);
+  assert.equal(errorOverRunning.canReset, true);
+
+  const errorOverCompleted = deriveSimulationState({
+    optStatus: 'error',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 0,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(errorOverCompleted.status, SIMULATION_STATES.ERROR);
+});
+
+test('deriveSimulationState: manual dispatch while paused, active settling, reset, and error edge cases', () => {
+  // 1 & 2. Manual dispatch while paused remains Paused (not Pausing), with Resume and Manual Dispatch disabled
+  const manualWhilePaused = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: true,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 5,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(manualWhilePaused.status, SIMULATION_STATES.PAUSED);
+  assert.equal(manualWhilePaused.primaryAction, 'resume');
+  assert.equal(manualWhilePaused.primaryLabel, 'Resume Simulation');
+  assert.equal(manualWhilePaused.canResume, false);
+  assert.equal(manualWhilePaused.canManualDispatch, false);
+
+  // 3. After manual dispatch lands and re-optimization is loading, Resume stays disabled
+  const loadingAfterManual = deriveSimulationState({
+    optStatus: 'loading',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 4,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(loadingAfterManual.status, SIMULATION_STATES.PAUSED);
+  assert.equal(loadingAfterManual.canResume, false);
+  assert.equal(loadingAfterManual.canManualDispatch, false);
+
+  // 4. After successful re-optimization, state reflects updated feasibility
+  const afterManualStillFeasible = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 4,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(afterManualStillFeasible.status, SIMULATION_STATES.PAUSED);
+  assert.equal(afterManualStillFeasible.canResume, true);
+  assert.equal(afterManualStillFeasible.canManualDispatch, true);
+
+  const afterManualInfeasible = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 4,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(afterManualInfeasible.status, SIMULATION_STATES.NO_FEASIBLE_DELIVERIES);
+  assert.equal(afterManualInfeasible.canResume, false);
+
+  const afterManualCompleted = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 0,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(afterManualCompleted.status, SIMULATION_STATES.COMPLETED);
+  assert.equal(afterManualCompleted.canResume, false);
+
+  // 5. Completed and No Feasible Deliveries do not override an active dispatch before it settles
+  const settlingFinalLeg = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: true,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 0,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(settlingFinalLeg.status, SIMULATION_STATES.RUNNING);
+
+  const settlingInfeasibleLeg = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: true,
+    isPausing: true,
+    hasStarted: true,
+    pendingCount: 2,
+    isGameOver: true,
+    canDispatchNext: false,
+  });
+  assert.equal(settlingInfeasibleLeg.status, SIMULATION_STATES.PAUSING);
+
+  // 6 & 7. Reset after Completed or Error restores Ready
+  const resetToReady = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: false,
+    pendingCount: 10,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(resetToReady.status, SIMULATION_STATES.READY);
+  assert.equal(resetToReady.canStart, true);
+
+  // 8. Optimization failure while Paused produces Error
+  const errorWhilePaused = deriveSimulationState({
+    optStatus: 'error',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 5,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(errorWhilePaused.status, SIMULATION_STATES.ERROR);
+  assert.equal(errorWhilePaused.canResume, false);
+  assert.equal(errorWhilePaused.canReset, true);
+
+  // 9. Optimization failure during an active Pausing transition produces Error deterministically
+  const errorWhilePausing = deriveSimulationState({
+    optStatus: 'error',
+    autoSim: false,
+    isMoving: true,
+    isPausing: true,
+    hasStarted: true,
+    pendingCount: 5,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(errorWhilePausing.status, SIMULATION_STATES.ERROR);
+  assert.equal(errorWhilePausing.canStart, false);
+  assert.equal(errorWhilePausing.canPause, false);
+  assert.equal(errorWhilePausing.canResume, false);
+  assert.equal(errorWhilePausing.canReset, true);
+});
+
+test('deriveSimulationState: full Start -> Pause mid-leg -> Settle -> Resume -> Complete -> Reset sequence', () => {
+  // 1. Initial Ready
+  const s1 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: false,
+    pendingCount: 2,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(s1.status, SIMULATION_STATES.READY);
+  assert.equal(s1.canStart, true);
+
+  // 2. Start Simulation -> Running with active leg
+  const s2 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: true,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 2,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(s2.status, SIMULATION_STATES.RUNNING);
+  assert.equal(s2.canPause, true);
+
+  // 3. Pause clicked (or tab switched) during active leg -> Pausing (active leg finishes)
+  const s3 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: true,
+    isPausing: true,
+    hasStarted: true,
+    pendingCount: 2,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(s3.status, SIMULATION_STATES.PAUSING);
+  assert.equal(s3.canPause, false);
+  assert.equal(s3.canResume, false);
+
+  // 4. Active leg finishes -> Paused with Resume enabled
+  const s4 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 1,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(s4.status, SIMULATION_STATES.PAUSED);
+  assert.equal(s4.canResume, true);
+  assert.equal(s4.canManualDispatch, true);
+
+  // 5. Resume -> Running -> final leg settles -> Completed
+  const s5 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: true,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: true,
+    pendingCount: 0,
+    isGameOver: false,
+    canDispatchNext: false,
+  });
+  assert.equal(s5.status, SIMULATION_STATES.COMPLETED);
+
+  // 6. Reset -> Ready
+  const s6 = deriveSimulationState({
+    optStatus: 'ready',
+    autoSim: false,
+    isMoving: false,
+    isPausing: false,
+    hasStarted: false,
+    pendingCount: 10,
+    isGameOver: false,
+    canDispatchNext: true,
+  });
+  assert.equal(s6.status, SIMULATION_STATES.READY);
+  assert.equal(s6.canStart, true);
 });

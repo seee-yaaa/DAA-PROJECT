@@ -31,8 +31,10 @@ import DataStructuresTab from './components/DataStructuresTab';
 import TeamInfoTab from './components/TeamInfoTab';
 import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
 import {
+  SIMULATION_STATES,
   buildFloydAdapter,
   buildOptimizePayload,
+  deriveSimulationState,
   evaluateSimulationFeasibility,
   fetchOptimization,
   shouldReoptimizeAfterTrip,
@@ -50,6 +52,8 @@ export default function App() {
   const [targetNodeId, setTargetNodeId] = useState(DEPOT_NODE_ID);
   const [isMoving, setIsMoving] = useState(false);
   const [autoSim, setAutoSim] = useState(false);
+  const [hasStarted, setHasStarted] = useState(false);
+  const [isPausing, setIsPausing] = useState(false);
 
   const [timeLeft, setTimeLeft] = useState(75);
   const [battery, setBattery] = useState(100);
@@ -74,7 +78,7 @@ export default function App() {
 
   const [eventMessage, setEventMessage] = useState({
     type: 'info',
-    text: 'Courier ready at Central Depot. Select a delivery request, click "+ Add Request" to add new tasks, or enable Auto-Dispatch.',
+    text: 'Courier ready at Central Depot. Select a delivery request, click "+ Add Request" to add new tasks, or click Start Simulation.',
   });
 
   const [deliveries, setDeliveries] = useState(() =>
@@ -82,6 +86,7 @@ export default function App() {
   );
 
   const animFrameRef = useRef(null);
+  const dispatchEpochRef = useRef(0);
   const orderRefs = useRef({});
   const requestSeqRef = useRef(0);
 
@@ -333,6 +338,37 @@ export default function App() {
     !hasDelivering &&
     (allOrdersCleared || isTimeOut || isStranded);
 
+  const canDispatchNext = canReachAnyOrder || chargerDecision.shouldCharge;
+  const simLifecycle = useMemo(
+    () =>
+      deriveSimulationState({
+        optStatus: optState.status,
+        autoSim,
+        isMoving,
+        isPausing,
+        hasStarted,
+        pendingCount: sortedPending.length,
+        isGameOver,
+        canDispatchNext,
+      }),
+    [optState.status, autoSim, isMoving, isPausing, hasStarted, sortedPending.length, isGameOver, canDispatchNext]
+  );
+
+  // Clear pending pause flag as soon as an active dispatch finishes
+  useEffect(() => {
+    if (!isMoving && isPausing) {
+      setIsPausing(false);
+    }
+  }, [isMoving, isPausing]);
+
+  // Pause automatic scheduling safely if user leaves the Dispatch System tab
+  useEffect(() => {
+    if (activeTab !== 'system' && autoSim) {
+      setAutoSim(false);
+      if (isMoving) setIsPausing(true);
+    }
+  }, [activeTab, autoSim, isMoving]);
+
   // Convert 'expiring' -> 'expired' after 2 seconds of node animation
   useEffect(() => {
     if (!hasExpiring) return;
@@ -358,8 +394,9 @@ export default function App() {
   const dispatchToRoute = useCallback(
     (routeToRun) => {
       if (isMoving || isGameOver || !routeToRun?.reachable || routeToRun.path.length < 2) return;
-    if (battery < routeToRun.totalBattery || timeLeft < routeToRun.totalTime) return;
+      if (battery < routeToRun.totalBattery || timeLeft < routeToRun.totalTime) return;
 
+      const dispatchEpoch = dispatchEpochRef.current;
       const pathNodes = routeToRun.path.map((id) => NODES.find((n) => n.id === id));
       const segmentCount = pathNodes.length - 1;
       const durationPerSegment = 320;
@@ -369,6 +406,7 @@ export default function App() {
       setIsMoving(true);
 
       const step = (now) => {
+        if (dispatchEpochRef.current !== dispatchEpoch) return;
         const elapsed = Math.max(0, now - startTime);
         const progress = Math.min(Math.max(elapsed / totalDuration, 0), 1);
         const exactSegment = progress * segmentCount;
@@ -491,6 +529,7 @@ export default function App() {
           }
 
           setIsMoving(false);
+          setIsPausing(false);
         }
       };
 
@@ -501,7 +540,7 @@ export default function App() {
 
   // Auto-Simulation loop: consumes cached backend sequence with local safety checks
   useEffect(() => {
-    if (!autoSim || isMoving || isGameOver || sortedPending.length === 0) return;
+    if (activeTab !== 'system' || !autoSim || isMoving || isGameOver || sortedPending.length === 0) return;
     if (optState.status !== 'ready') return;
 
     const timer = setTimeout(() => {
@@ -535,6 +574,7 @@ export default function App() {
 
     return () => clearTimeout(timer);
   }, [
+    activeTab,
     autoSim,
     isMoving,
     isGameOver,
@@ -686,10 +726,36 @@ export default function App() {
     });
   };
 
+  const handleStartSimulation = useCallback(() => {
+    if (!simLifecycle.canStart) return;
+    setIsPausing(false);
+    setHasStarted(true);
+    setAutoSim(true);
+  }, [simLifecycle.canStart]);
+
+  const handlePauseSimulation = useCallback(() => {
+    if (!simLifecycle.canPause) return;
+    setAutoSim(false);
+    setIsPausing(isMoving);
+  }, [simLifecycle.canPause, isMoving]);
+
+  const handleResumeSimulation = useCallback(() => {
+    if (!simLifecycle.canResume) return;
+    setIsPausing(false);
+    setHasStarted(true);
+    setAutoSim(true);
+  }, [simLifecycle.canResume]);
+
   const handleReset = () => {
-    if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+    dispatchEpochRef.current += 1;
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
     setIsMoving(false);
     setAutoSim(false);
+    setIsPausing(false);
+    setHasStarted(false);
     setCourierNodeId(DEPOT_NODE_ID);
     setCourierPos({ x: NODES[DEPOT_NODE_ID].x, y: NODES[DEPOT_NODE_ID].y });
     setCourierAngle(0);
@@ -705,7 +771,7 @@ export default function App() {
     triggerReoptimize();
     setEventMessage({
       type: 'info',
-      text: 'Dispatch cycle reset at Central Depot. Select a request or enable Auto-Dispatch.',
+      text: 'Dispatch cycle reset at Central Depot. Select a request or click Start Simulation.',
     });
   };
 
@@ -714,9 +780,7 @@ export default function App() {
   const hasEnoughBattery = battery >= activeRoute.totalBattery;
   const hasEnoughTime = timeLeft >= activeRoute.totalTime;
   const canDispatch =
-    optState.status === 'ready' &&
-    !isMoving &&
-    !isGameOver &&
+    simLifecycle.canManualDispatch &&
     activeRoute.reachable &&
     activeRoute.path.length > 1 &&
     hasEnoughBattery &&
@@ -837,16 +901,6 @@ export default function App() {
               </div>
 
               <button
-                className={`btn-sim ${autoSim ? 'active' : ''}`}
-                onClick={() => setAutoSim((s) => !s)}
-                disabled={isGameOver || optState.status !== 'ready'}
-                title="Toggle Automated Courier Dispatch"
-              >
-                {autoSim ? <Pause size={15} /> : <Bot size={15} />}
-                <span>{autoSim ? 'Pause Auto' : 'Auto-Dispatch'}</span>
-              </button>
-
-              <button
                 className={`btn-reset ${showHelp ? 'active-toggle' : ''}`}
                 onClick={() => setShowHelp((h) => !h)}
                 title="Toggle System Overview"
@@ -854,13 +908,64 @@ export default function App() {
                 <HelpCircle size={15} />
                 <span className="hide-mobile">Overview</span>
               </button>
-
-              <button className="btn-reset" onClick={handleReset} title="Reset dispatch cycle">
-                <RotateCcw size={15} />
-                <span className="hide-mobile">Reset</span>
-              </button>
             </div>
           </div>
+
+      {/* Prominent Shared Simulation Controls */}
+      <section className="sim-controls-bar" aria-label="Simulation Controls">
+        <div className="sim-controls-status">
+          <span className="sim-controls-title">Simulation Controls</span>
+          <span
+            className={`sim-status-badge status-${simLifecycle.status
+              .toLowerCase()
+              .replace(/\s+/g, '-')}`}
+          >
+            {simLifecycle.status}
+          </span>
+        </div>
+
+        <div className="sim-controls-buttons">
+          <button
+            className={`btn-sim ${simLifecycle.canStart ? 'primary-ready' : ''}`}
+            onClick={handleStartSimulation}
+            disabled={!simLifecycle.canStart}
+            title="Start automated delivery simulation"
+          >
+            <Play size={14} />
+            <span>Start Simulation</span>
+          </button>
+
+          <button
+            className={`btn-sim ${simLifecycle.status === SIMULATION_STATES.RUNNING ? 'active' : ''}`}
+            onClick={handlePauseSimulation}
+            disabled={!simLifecycle.canPause}
+            title="Pause after the active leg completes"
+          >
+            <Pause size={14} />
+            <span>{simLifecycle.status === SIMULATION_STATES.PAUSING ? 'Pausing…' : 'Pause'}</span>
+          </button>
+
+          <button
+            className="btn-sim"
+            onClick={handleResumeSimulation}
+            disabled={!simLifecycle.canResume}
+            title="Resume simulation using fresh optimization"
+          >
+            <Bot size={14} />
+            <span>Resume</span>
+          </button>
+
+          <button
+            className="btn-reset"
+            onClick={handleReset}
+            disabled={!simLifecycle.canReset}
+            title="Cancel active dispatch and reset simulation"
+          >
+            <RotateCcw size={14} />
+            <span>Reset</span>
+          </button>
+        </div>
+      </section>
 
       {/* Live Event Banner */}
       <div className={`event-banner ${eventMessage.type}`}>
@@ -962,27 +1067,12 @@ export default function App() {
 
             <div className="side-hud-actions">
               <button
-                className={`btn-sim ${autoSim ? 'active' : ''}`}
-                onClick={() => setAutoSim((s) => !s)}
-                disabled={isGameOver || optState.status !== 'ready'}
-                title="Toggle Automated Courier Dispatch"
-              >
-                {autoSim ? <Pause size={14} /> : <Bot size={14} />}
-                <span>{autoSim ? 'Pause Auto' : 'Auto-Dispatch'}</span>
-              </button>
-
-              <button
                 className={`btn-reset ${showHelp ? 'active-toggle' : ''}`}
                 onClick={() => setShowHelp((h) => !h)}
                 title="Toggle System Overview"
               >
                 <HelpCircle size={14} />
-                <span>Overview</span>
-              </button>
-
-              <button className="btn-reset" onClick={handleReset} title="Reset dispatch cycle">
-                <RotateCcw size={14} />
-                <span>Reset</span>
+                <span>System Overview</span>
               </button>
             </div>
           </div>

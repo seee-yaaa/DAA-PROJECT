@@ -6,6 +6,91 @@ const UNREACHABLE_PATH = Object.freeze({
   reachable: false,
 });
 
+export const SIMULATION_STATES = Object.freeze({
+  READY: 'Ready',
+  RUNNING: 'Running',
+  PAUSING: 'Pausing',
+  PAUSED: 'Paused',
+  COMPLETED: 'Completed',
+  NO_FEASIBLE_DELIVERIES: 'No Feasible Deliveries',
+  ERROR: 'Error',
+});
+
+/**
+ * Derives the simulation lifecycle state and control capabilities from explicit
+ * session/optimizer/animation flags using deterministic precedence:
+ * Error > Pausing > Completed > No Feasible Deliveries > Running > Paused > Ready.
+ */
+export function deriveSimulationState({
+  optStatus = 'loading',
+  autoSim = false,
+  isMoving = false,
+  isPausing = false,
+  hasStarted = false,
+  pendingCount = 0,
+  isGameOver = false,
+  canDispatchNext = true,
+} = {}) {
+  const isOptReady = optStatus === 'ready';
+  const hasPending = Number(pendingCount) > 0;
+  const noFeasibleWork = isGameOver || !canDispatchNext;
+
+  let status;
+  if (optStatus === 'error') {
+    status = SIMULATION_STATES.ERROR;
+  } else if (isPausing === true && isMoving && !autoSim) {
+    status = SIMULATION_STATES.PAUSING;
+  } else if (isOptReady && !isMoving && !hasPending) {
+    status = SIMULATION_STATES.COMPLETED;
+  } else if (isOptReady && !isMoving && hasPending && noFeasibleWork) {
+    status = SIMULATION_STATES.NO_FEASIBLE_DELIVERIES;
+  } else if (autoSim) {
+    status = SIMULATION_STATES.RUNNING;
+  } else if (hasStarted) {
+    status = SIMULATION_STATES.PAUSED;
+  } else {
+    status = SIMULATION_STATES.READY;
+  }
+
+  let primaryAction = 'none';
+  let primaryLabel = status;
+  if (status === SIMULATION_STATES.READY) {
+    primaryAction = 'start';
+    primaryLabel = 'Start Simulation';
+  } else if (status === SIMULATION_STATES.RUNNING) {
+    primaryAction = 'pause';
+    primaryLabel = 'Pause';
+  } else if (status === SIMULATION_STATES.PAUSING) {
+    primaryAction = 'none';
+    primaryLabel = 'Pausing…';
+  } else if (status === SIMULATION_STATES.PAUSED) {
+    primaryAction = 'resume';
+    primaryLabel = 'Resume Simulation';
+  }
+
+  const canStart = status === SIMULATION_STATES.READY && isOptReady && !isMoving;
+  const canPause = status === SIMULATION_STATES.RUNNING;
+  const canResume = status === SIMULATION_STATES.PAUSED && isOptReady && !isMoving;
+  const canManualDispatch =
+    !isMoving &&
+    isOptReady &&
+    !autoSim &&
+    status !== SIMULATION_STATES.COMPLETED &&
+    status !== SIMULATION_STATES.NO_FEASIBLE_DELIVERIES &&
+    status !== SIMULATION_STATES.ERROR;
+
+  return {
+    status,
+    primaryAction,
+    primaryLabel,
+    canStart,
+    canPause,
+    canResume,
+    canManualDispatch,
+    canReset: true,
+  };
+}
+
 function getApiBaseUrl() {
   if (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_API_BASE_URL) {
     return String(import.meta.env.VITE_API_BASE_URL).replace(/\/$/, '');
