@@ -30,13 +30,7 @@ import AlgorithmsGuideTab from './components/AlgorithmsGuideTab';
 import DataStructuresTab from './components/DataStructuresTab';
 import TeamInfoTab from './components/TeamInfoTab';
 import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
-import { computeFloydWarshall } from './utils/pathfinding';
-import {
-  backtrackTour,
-  dpKnapsackOrders,
-  mergeSortDeliveries,
-  runSyllabusComparison,
-} from './utils/daaAlgorithms';
+import { buildFloydAdapter, fetchOptimization } from './api/optimizeClient';
 
 const DEPOT_NODE_ID = 5;
 
@@ -83,6 +77,99 @@ export default function App() {
 
   const animFrameRef = useRef(null);
   const orderRefs = useRef({});
+  const requestSeqRef = useRef(0);
+
+  const [optTrigger, setOptTrigger] = useState(1);
+  const [optState, setOptState] = useState({
+    status: 'loading', // 'loading' | 'ready' | 'error'
+    data: null,
+    error: null,
+    hasBenchmark: false,
+  });
+
+  const triggerReoptimize = useCallback(() => {
+    setOptTrigger((v) => v + 1);
+  }, []);
+
+  const latestSnapshotRef = useRef({
+    courierNodeId,
+    timeLeft,
+    battery,
+    blockedRoads,
+    trafficRoads,
+    deliveries,
+    showCompare,
+  });
+  latestSnapshotRef.current = {
+    courierNodeId,
+    timeLeft,
+    battery,
+    blockedRoads,
+    trafficRoads,
+    deliveries,
+    showCompare,
+  };
+
+  // Explicit backend optimization lifecycle (no calls on animation ticks or timer steps)
+  useEffect(() => {
+    const snap = latestSnapshotRef.current;
+    const pendingPayload = snap.deliveries
+      .filter((d) => d.status === 'pending')
+      .map(({ id, nodeId, reward, deadline }) => ({ id, nodeId, reward, deadline }));
+
+    const controller = new AbortController();
+    const reqId = ++requestSeqRef.current;
+
+    setOptState((prev) => ({
+      ...prev,
+      status: 'loading',
+      error: null,
+    }));
+
+    fetchOptimization(
+      {
+        nodes: NODES,
+        roads: ROADS,
+        blockedRoads: Array.from(snap.blockedRoads),
+        trafficRoads: Array.from(snap.trafficRoads),
+        courierNodeId: snap.courierNodeId,
+        timeLeft: snap.timeLeft,
+        battery: snap.battery,
+        deliveries: pendingPayload,
+        includeComparison: snap.showCompare,
+      },
+      { signal: controller.signal }
+    )
+      .then((data) => {
+        if (controller.signal.aborted || reqId !== requestSeqRef.current) return;
+        setOptState({
+          status: 'ready',
+          data,
+          error: null,
+          hasBenchmark: Boolean(data.benchmark),
+        });
+      })
+      .catch((err) => {
+        if ((err && err.name === 'AbortError') || reqId !== requestSeqRef.current) return;
+        setAutoSim(false);
+        setOptState((prev) => ({
+          ...prev,
+          status: 'error',
+          error: err?.message || 'Optimization service is unavailable.',
+        }));
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [optTrigger]);
+
+  // Fetch comparison benchmark only when Compare is opened and not yet cached
+  useEffect(() => {
+    if (showCompare && !optState.hasBenchmark && optState.status === 'ready') {
+      triggerReoptimize();
+    }
+  }, [showCompare, optState.hasBenchmark, optState.status, triggerReoptimize]);
 
   useEffect(() => {
     if (!highlightedOrderId) return;
@@ -107,11 +194,24 @@ export default function App() {
     };
   }, []);
 
-  // Divide & Conquer (Merge Sort) on pending deliveries by deadline
+  // Pending deliveries ordered by backend Merge Sort (sortedPendingIds)
   const sortedPending = useMemo(() => {
     const pending = deliveries.filter((d) => d.status === 'pending');
-    return mergeSortDeliveries(pending);
-  }, [deliveries]);
+    const orderedIds = optState.data?.sortedPendingIds;
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) return pending;
+
+    const byId = new Map(pending.map((d) => [d.id, d]));
+    const ordered = [];
+    for (const id of orderedIds) {
+      const item = byId.get(id);
+      if (item) {
+        ordered.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const item of byId.values()) ordered.push(item);
+    return ordered;
+  }, [deliveries, optState.data]);
 
   const completedDeliveries = useMemo(
     () => deliveries.filter((d) => d.status === 'delivered' || d.status === 'expired'),
@@ -128,50 +228,57 @@ export default function App() {
     [deliveries]
   );
 
-  // Floyd-Warshall All-Pairs Shortest Path Matrix (recomputed whenever roads change)
+  // Floyd-Warshall adapter built from authoritative C++ backend matrices
   const floydMatrix = useMemo(
-    () => computeFloydWarshall(NODES, ROADS, blockedRoads, trafficRoads),
-    [blockedRoads, trafficRoads]
+    () => buildFloydAdapter(optState.data?.floydWarshall, NODES),
+    [optState.data]
   );
 
-  // Active shortest route from Floyd-Warshall matrix
+  // Active shortest route reconstructed locally from backend nextNode/nextRoad matrices
   const activeRoute = useMemo(
     () => floydMatrix.getPath(courierNodeId, targetNodeId),
     [floydMatrix, courierNodeId, targetNodeId]
   );
 
-  // Nearest Charging Station helper (O(1) lookup per charger)
+  // Nearest feasible Charging Station using backend Floyd-Warshall matrices + current state
   const nearestCharger = useMemo(() => {
     const chargers = NODES.filter((n) => n.type === 'charger');
     let best = null;
     for (const c of chargers) {
       const r = floydMatrix.getPath(courierNodeId, c.id);
-      if (r.reachable && (!best || r.totalTime < best.route.totalTime)) {
+      if (
+        r.reachable &&
+        r.totalBattery <= battery &&
+        r.totalTime <= timeLeft &&
+        (!best || r.totalTime < best.route.totalTime)
+      ) {
         best = { node: c, route: r };
       }
     }
     return best;
-  }, [floydMatrix, courierNodeId]);
+  }, [floydMatrix, courierNodeId, battery, timeLeft]);
 
-  // Two-stage optimizer: 0/1 Knapsack (time/battery-aware subset) + Backtracking (exact chained tour)
+  // Authoritative backend optimization results (0/1 Knapsack, Backtracking, Benchmark)
   const advisor = useMemo(() => {
-    const dp = dpKnapsackOrders(floydMatrix, courierNodeId, sortedPending, timeLeft, battery);
+    const dp = optState.data?.knapsack || { maxReward: 0, totalTime: 0, chosenIds: [] };
     const knapsackOrders = sortedPending.filter((d) => dp.chosenIds.includes(d.id));
-    const backtracking = backtrackTour(
-      floydMatrix,
-      courierNodeId,
-      sortedPending,
-      timeLeft,
-      battery
-    );
-    const benchmark = runSyllabusComparison(
-      floydMatrix,
-      courierNodeId,
-      sortedPending,
-      timeLeft
-    );
-    return { dp, knapsackOrders, backtracking, benchmark };
-  }, [floydMatrix, courierNodeId, sortedPending, timeLeft, battery]);
+    const bt = optState.data?.backtracking || {
+      bestReward: 0,
+      sequenceIds: [],
+      totalTime: 0,
+      totalBattery: 0,
+      statesExplored: 0,
+      truncated: false,
+    };
+    const byId = new Map(sortedPending.map((d) => [d.id, d]));
+    const sequence = (bt.sequenceIds || []).map((id) => byId.get(id)).filter(Boolean);
+    return {
+      dp,
+      knapsackOrders,
+      backtracking: { ...bt, sequence },
+      benchmark: optState.data?.benchmark || null,
+    };
+  }, [optState.data, sortedPending]);
 
   // Charge only when battery is actually the bottleneck (never divert solely due to an empty tour)
   const chargerDecision = useMemo(() => {
@@ -225,6 +332,8 @@ export default function App() {
     nearestCharger.route.totalTime <= timeLeft &&
     courierNodeId !== nearestCharger.node.id;
   const isStranded =
+    optState.status === 'ready' &&
+    optState.data !== null &&
     !isMoving &&
     !hasExpiring &&
     !hasDelivering &&
@@ -232,7 +341,12 @@ export default function App() {
     !canReachAnyOrder &&
     !canReachCharger;
   const isGameOver =
-    !isMoving && !hasExpiring && !hasDelivering && (allOrdersCleared || isTimeOut || isStranded);
+    optState.status === 'ready' &&
+    optState.data !== null &&
+    !isMoving &&
+    !hasExpiring &&
+    !hasDelivering &&
+    (allOrdersCleared || isTimeOut || isStranded);
 
   // Convert 'expiring' -> 'expired' after 2 seconds of node animation
   useEffect(() => {
@@ -377,18 +491,34 @@ export default function App() {
             text: parts.join(' '),
           });
 
+          const remainingPending = updatedDeliveries.filter((d) => d.status === 'pending');
+          const nextCachedStop = advisor.backtracking.sequence[0];
+          const remainingCachedStops = advisor.backtracking.sequence.filter((seqOrder) =>
+            remainingPending.some((p) => p.id === seqOrder.id)
+          );
+          const stayedOnCachedPlan =
+            nextCachedStop &&
+            destNode.id === nextCachedStop.nodeId &&
+            remainingCachedStops.length > 0;
+
+          // Refresh backend optimization only on recharge, off-plan dispatch, or cached tour exhaustion
+          if (recharged || (remainingPending.length > 0 && !stayedOnCachedPlan)) {
+            triggerReoptimize();
+          }
+
           setIsMoving(false);
         }
       };
 
       animFrameRef.current = requestAnimationFrame(step);
     },
-    [isMoving, isGameOver, battery, timeLeft, deliveries, trafficRoads, floydMatrix]
+    [isMoving, isGameOver, battery, timeLeft, deliveries, trafficRoads, floydMatrix, advisor, triggerReoptimize]
   );
 
-  // Auto-Simulation loop: AI automatically picks best next move & dispatches
+  // Auto-Simulation loop: consumes cached backend sequence with local safety checks
   useEffect(() => {
     if (!autoSim || isMoving || isGameOver || sortedPending.length === 0) return;
+    if (optState.status !== 'ready') return;
 
     const timer = setTimeout(() => {
       if (chargerDecision.shouldCharge && nearestCharger) {
@@ -399,14 +529,23 @@ export default function App() {
 
       const nextOrder = chargerDecision.bestOrder;
       const nextRoute = nextOrder ? floydMatrix.getPath(courierNodeId, nextOrder.nodeId) : null;
+      const routeClear =
+        nextRoute &&
+        nextRoute.reachable &&
+        nextRoute.roadIds.every((id) => !blockedRoads.has(id));
 
-      if (nextOrder && nextRoute) {
-        if (nextRoute.reachable && nextRoute.totalBattery <= battery && nextRoute.totalTime <= timeLeft) {
-          setTargetNodeId(nextOrder.nodeId);
-          dispatchToRoute(nextRoute);
-        } else {
-          setAutoSim(false);
-        }
+      if (
+        nextOrder &&
+        routeClear &&
+        nextRoute.totalTime <= nextOrder.deadline &&
+        nextRoute.totalTime <= timeLeft &&
+        nextRoute.totalBattery <= battery
+      ) {
+        setTargetNodeId(nextOrder.nodeId);
+        dispatchToRoute(nextRoute);
+      } else {
+        setAutoSim(false);
+        triggerReoptimize();
       }
     }, 550);
 
@@ -415,6 +554,7 @@ export default function App() {
     autoSim,
     isMoving,
     isGameOver,
+    optState.status,
     sortedPending,
     battery,
     timeLeft,
@@ -422,7 +562,9 @@ export default function App() {
     nearestCharger,
     chargerDecision,
     floydMatrix,
+    blockedRoads,
     dispatchToRoute,
+    triggerReoptimize,
   ]);
 
   const handleRoadClick = (roadId) => {
@@ -447,6 +589,7 @@ export default function App() {
           ? `Traffic spike on road ${roadId} (2× delay). Routes & AI Advisor recalculated!`
           : `Traffic cleared on road ${roadId}.`,
       });
+      triggerReoptimize();
       return;
     }
 
@@ -468,6 +611,7 @@ export default function App() {
         ? `Road ${roadId} blocked! Floyd-Warshall all-pairs matrix recalculated.`
         : `Road ${roadId} reopened! Floyd-Warshall all-pairs matrix updated.`,
     });
+    triggerReoptimize();
   };
 
   const handleNodeClick = (nodeId) => {
@@ -491,6 +635,7 @@ export default function App() {
     setCustomOrderCount((c) => c + 1);
     setHighlightedOrderId(id);
     setShowAddOrder(false);
+    triggerReoptimize();
     setEventMessage({
       type: 'info',
       text: `Added Request ${id} at ${node.name} (Value: +${newOrder.reward}, Deadline: ${newOrder.deadline}m). Queue & Optimizer updated.`,
@@ -521,6 +666,7 @@ export default function App() {
     ]);
     setCustomOrderCount((c) => c + 1);
     setHighlightedOrderId(id);
+    triggerReoptimize();
     setEventMessage({
       type: 'info',
       text: `Added sample Request ${id} at ${pick.name} (Value: +${reward}, Deadline: ${deadline}m). Queue & Optimizer recomputed.`,
@@ -532,6 +678,7 @@ export default function App() {
     const removed = deliveries.find((d) => d.id === orderId);
     const remainingPending = sortedPending.filter((d) => d.id !== orderId);
     setDeliveries((prev) => prev.filter((d) => d.id !== orderId));
+    triggerReoptimize();
     if (remainingPending.length === 0) {
       setAutoSim(false);
       setTargetNodeId(courierNodeId);
@@ -549,6 +696,7 @@ export default function App() {
     setAutoSim(false);
     setDeliveries((prev) => prev.filter((d) => d.status !== 'pending'));
     setTargetNodeId(courierNodeId);
+    triggerReoptimize();
     setEventMessage({
       type: 'info',
       text: 'Cleared all active requests and reset route. Click "Fill Sample" or "+ Add Request" to add new ones.',
@@ -571,6 +719,7 @@ export default function App() {
     setBlockedRoads(new Set());
     setTrafficRoads(new Set());
     setDeliveries(INITIAL_DELIVERIES.map((d) => ({ ...d, status: 'pending' })));
+    triggerReoptimize();
     setEventMessage({
       type: 'info',
       text: 'Dispatch cycle reset at Central Depot. Select a request or enable Auto-Dispatch.',
@@ -582,6 +731,7 @@ export default function App() {
   const hasEnoughBattery = battery >= activeRoute.totalBattery;
   const hasEnoughTime = timeLeft >= activeRoute.totalTime;
   const canDispatch =
+    optState.status === 'ready' &&
     !isMoving &&
     !isGameOver &&
     activeRoute.reachable &&
@@ -706,7 +856,7 @@ export default function App() {
               <button
                 className={`btn-sim ${autoSim ? 'active' : ''}`}
                 onClick={() => setAutoSim((s) => !s)}
-                disabled={isGameOver}
+                disabled={isGameOver || optState.status !== 'ready'}
                 title="Toggle Automated Courier Dispatch"
               >
                 {autoSim ? <Pause size={15} /> : <Bot size={15} />}
@@ -831,7 +981,7 @@ export default function App() {
               <button
                 className={`btn-sim ${autoSim ? 'active' : ''}`}
                 onClick={() => setAutoSim((s) => !s)}
-                disabled={isGameOver}
+                disabled={isGameOver || optState.status !== 'ready'}
                 title="Toggle Automated Courier Dispatch"
               >
                 {autoSim ? <Pause size={14} /> : <Bot size={14} />}
@@ -941,88 +1091,130 @@ export default function App() {
                 <Cpu size={15} style={{ verticalAlign: '-2px', marginRight: 6 }} />
                 Route & Dispatch Optimizer
               </h2>
-              <button className="btn-link" onClick={() => setShowCompare((s) => !s)}>
-                <BarChart3 size={13} /> {showCompare ? 'Hide' : 'Compare'}
-              </button>
+              <div className="header-actions">
+                <span
+                  className={`rule-pill ${
+                    optState.status === 'error'
+                      ? 'danger'
+                      : optState.status === 'ready'
+                      ? 'green'
+                      : ''
+                  }`}
+                >
+                  {optState.status === 'loading'
+                    ? 'Optimizing'
+                    : optState.status === 'error'
+                    ? 'Failed'
+                    : 'Ready'}
+                </span>
+                <button className="btn-link" onClick={() => setShowCompare((s) => !s)}>
+                  <BarChart3 size={13} /> {showCompare ? 'Hide' : 'Compare'}
+                </button>
+              </div>
             </div>
 
-            <div className="advisor-grid">
-              <div className="advisor-row">
-                <div>
-                  <span className="algo-tag dp">0/1 Knapsack</span>
-                  <span className="algo-desc">
-                    Best Subset: {advisor.dp.chosenIds.join(', ') || 'None'} (Max {advisor.dp.maxReward} points)
-                  </span>
-                </div>
+            {optState.status === 'error' ? (
+              <div className="route-blocked-alert">
+                <div>{optState.error}</div>
+                <button
+                  type="button"
+                  className="btn-mini primary-fill"
+                  style={{ marginTop: 8 }}
+                  onClick={triggerReoptimize}
+                >
+                  Retry Optimization
+                </button>
               </div>
-
-              <div className="advisor-row">
-                <div>
-                  <span className="algo-tag bt">Backtracking</span>
-                  <span className="algo-desc">
-                    {advisor.backtracking.sequence.length > 0
-                      ? `Optimal Tour: ${advisor.backtracking.sequence.map((d) => d.id).join(' → ')} (${advisor.backtracking.bestReward} points)`
-                      : 'No valid multi-stop tour'}
-                  </span>
+            ) : (
+              <div className="advisor-grid">
+                <div className="advisor-row">
+                  <div>
+                    <span className="algo-tag dp">0/1 Knapsack</span>
+                    <span className="algo-desc">
+                      Best Subset: {advisor.dp.chosenIds.join(', ') || 'None'} (Max {advisor.dp.maxReward} points)
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              {(() => {
-                if (chargerDecision.shouldCharge && nearestCharger) {
+                <div className="advisor-row">
+                  <div>
+                    <span className="algo-tag bt">Backtracking</span>
+                    <span className="algo-desc">
+                      {advisor.backtracking.sequence.length > 0
+                        ? `Optimal Tour: ${advisor.backtracking.sequence.map((d) => d.id).join(' → ')} (${advisor.backtracking.bestReward} points${
+                            advisor.backtracking.statesExplored
+                              ? `, ${advisor.backtracking.statesExplored} states${advisor.backtracking.truncated ? ', limit reached' : ''}`
+                              : ''
+                          })`
+                        : 'No valid multi-stop tour'}
+                    </span>
+                  </div>
+                </div>
+
+                {(() => {
+                  const optDisabled = optState.status !== 'ready';
+                  if (chargerDecision.shouldCharge && nearestCharger) {
+                    return (
+                      <button
+                        className="btn-primary"
+                        style={{ marginTop: 4 }}
+                        disabled={optDisabled}
+                        onClick={() => setTargetNodeId(nearestCharger.node.id)}
+                      >
+                        Recharge First at {nearestCharger.node.short} (+50% ⚡)
+                      </button>
+                    );
+                  }
+
+                  const bestOrder = advisor.backtracking.sequence[0] || advisor.knapsackOrders[0];
+                  if (!bestOrder) return null;
+
                   return (
                     <button
                       className="btn-primary"
                       style={{ marginTop: 4 }}
-                      onClick={() => setTargetNodeId(nearestCharger.node.id)}
+                      disabled={optDisabled}
+                      onClick={() => setTargetNodeId(bestOrder.nodeId)}
                     >
-                      Recharge First at {nearestCharger.node.short} (+50% ⚡)
+                      Follow Best Combined Route ({bestOrder.id})
                     </button>
                   );
-                }
-
-                const bestOrder = advisor.backtracking.sequence[0] || advisor.knapsackOrders[0];
-                if (!bestOrder) return null;
-
-                return (
-                  <button
-                    className="btn-primary"
-                    style={{ marginTop: 4 }}
-                    onClick={() => setTargetNodeId(bestOrder.nodeId)}
-                  >
-                    Follow Best Combined Route ({bestOrder.id})
-                  </button>
-                );
-              })()}
-            </div>
+                })()}
+              </div>
+            )}
 
             {showCompare && (
               <div className="compare-box">
                 <div className="compare-title">Syllabus Efficiency Comparison</div>
-                <table className="compare-table">
-                  <thead>
-                    <tr>
-                      <th>Problem</th>
-                      <th>Fast (Syllabus)</th>
-                      <th>Slow (Naive)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <td>Order Batch</td>
-                      <td>
-                        0/1 Knapsack O(nT): {advisor.benchmark.dp.reward} points ({advisor.benchmark.dp.timeMs}ms)
-                      </td>
-                      <td>
-                        Brute-Force O(2ⁿ): {advisor.benchmark.bruteForce.reward} points ({advisor.benchmark.bruteForce.timeMs}ms)
-                      </td>
-                    </tr>
-                    <tr>
-                      <td>Next Urgent</td>
-                      <td>Min-Heap O(log n): Order {advisor.benchmark.heapTop}</td>
-                      <td>Bubble/Selection Sort O(n²)</td>
-                    </tr>
-                  </tbody>
-                </table>
+                {advisor.benchmark ? (
+                  <table className="compare-table">
+                    <thead>
+                      <tr>
+                        <th>Problem</th>
+                        <th>Fast (Syllabus)</th>
+                        <th>Slow (Naive)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td>Order Batch</td>
+                        <td>
+                          0/1 Knapsack O(nT): {advisor.benchmark.dp.reward} points ({advisor.benchmark.dp.timeMs}ms)
+                        </td>
+                        <td>
+                          Brute-Force O(2ⁿ): {advisor.benchmark.bruteForce.reward} points ({advisor.benchmark.bruteForce.timeMs}ms)
+                        </td>
+                      </tr>
+                      <tr>
+                        <td>Next Urgent</td>
+                        <td>Min-Heap O(log n): Order {advisor.benchmark.heapTop}</td>
+                        <td>Bubble/Selection Sort O(n²)</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                ) : (
+                  <div className="algo-desc">Loading comparison from C++ backend...</div>
+                )}
               </div>
             )}
           </div>
