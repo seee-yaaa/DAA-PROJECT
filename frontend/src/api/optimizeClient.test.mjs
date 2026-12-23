@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import viteConfig from '../../vite.config.js';
-import { buildFloydAdapter, fetchOptimization } from './optimizeClient.js';
+import {
+  buildFloydAdapter,
+  buildOptimizePayload,
+  fetchOptimization,
+  shouldReoptimizeAfterTrip,
+} from './optimizeClient.js';
 
 test('fetchOptimization: returns parsed JSON on 200 OK', async () => {
   const originalFetch = globalThis.fetch;
@@ -273,5 +278,215 @@ test('vite.config.js: loads VITE_API_PROXY_TARGET from .env file with fallback',
     if (prevEnv === undefined) delete process.env.VITE_API_PROXY_TARGET;
     else process.env.VITE_API_PROXY_TARGET = prevEnv;
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildOptimizePayload: filters to pending deliveries only and converts Sets', () => {
+  const payload = buildOptimizePayload({
+    nodes: [{ id: 0 }, { id: 1 }],
+    roads: [{ id: '0-1', from: 0, to: 1, time: 3, battery: 6 }],
+    blockedRoads: new Set(['0-1']),
+    trafficRoads: new Set(['1-2']),
+    courierNodeId: 0,
+    timeLeft: 75,
+    battery: 90,
+    deliveries: [
+      { id: 'A', nodeId: 1, reward: 15, deadline: 10, status: 'pending', label: 'Order A' },
+      { id: 'B', nodeId: 1, reward: 20, deadline: 15, status: 'delivered' },
+      { id: 'C', nodeId: 1, reward: 25, deadline: 20, status: 'expired' },
+      { id: 'D', nodeId: 1, reward: 30, deadline: 25, status: 'delivering' },
+      { id: 'E', nodeId: 1, reward: 35, deadline: 30, status: 'expiring' },
+    ],
+    includeComparison: true,
+  });
+
+  assert.deepEqual(payload.blockedRoads, ['0-1']);
+  assert.deepEqual(payload.trafficRoads, ['1-2']);
+  assert.equal(payload.includeComparison, true);
+  assert.deepEqual(payload.deliveries, [{ id: 'A', nodeId: 1, reward: 15, deadline: 10 }]);
+
+  const emptyPayload = buildOptimizePayload({
+    nodes: [{ id: 0 }],
+    roads: [],
+    blockedRoads: new Set(),
+    trafficRoads: new Set(),
+    courierNodeId: 0,
+    timeLeft: 50,
+    battery: 100,
+    deliveries: [],
+  });
+  assert.deepEqual(emptyPayload.deliveries, []);
+  assert.equal(emptyPayload.includeComparison, false);
+});
+
+test('buildFloydAdapter: handles non-contiguous node IDs, invalid dimensions, and missing nextNode/nextRoad', () => {
+  const nodes = [{ id: 10 }, { id: 25 }, { id: 42 }];
+  const adapter = buildFloydAdapter(
+    {
+      dist: [
+        [0, 4, 9],
+        [4, 0, 5],
+        [9, 5, 0],
+      ],
+      bat: [
+        [0, 8, 18],
+        [8, 0, 10],
+        [18, 10, 0],
+      ],
+      nextNode: [
+        [10, 25, 25],
+        [10, 25, 42],
+        [25, 25, 42],
+      ],
+      nextRoad: [
+        [null, '10-25', '10-25'],
+        ['10-25', null, '25-42'],
+        ['25-42', '25-42', null],
+      ],
+    },
+    nodes
+  );
+
+  // Direct path on non-contiguous IDs
+  assert.deepEqual(adapter.getPath(10, 25), {
+    path: [10, 25],
+    roadIds: ['10-25'],
+    totalTime: 4,
+    totalBattery: 8,
+    reachable: true,
+  });
+
+  // Multi-hop path on non-contiguous IDs
+  assert.deepEqual(adapter.getPath(10, 42), {
+    path: [10, 25, 42],
+    roadIds: ['10-25', '25-42'],
+    totalTime: 9,
+    totalBattery: 18,
+    reachable: true,
+  });
+
+  // Missing nextRoad or undersized matrix -> never returns a false valid route
+  const broken = buildFloydAdapter(
+    {
+      dist: [[0, 4]],
+      bat: [[0, 8]],
+      nextNode: [[10, 25]],
+      nextRoad: [[null, '']],
+    },
+    nodes
+  );
+  assert.equal(broken.getPath(10, 25).reachable, false);
+  assert.equal(broken.getPath(10, 42).reachable, false);
+});
+
+test('shouldReoptimizeAfterTrip: refreshes only on recharge, off-plan dispatch, or exhausted cache', () => {
+  const cachedSeq = [
+    { id: 'A', nodeId: 1 },
+    { id: 'E', nodeId: 0 },
+    { id: 'H', nodeId: 3 },
+  ];
+
+  // Auto-sim advancing along cached sequence -> NO reoptimize
+  assert.equal(
+    shouldReoptimizeAfterTrip({
+      recharged: false,
+      remainingPending: [{ id: 'E', nodeId: 0 }, { id: 'H', nodeId: 3 }],
+      cachedSequence: cachedSeq,
+      destNodeId: 1,
+    }),
+    false
+  );
+
+  // Recharge completed -> MUST reoptimize
+  assert.equal(
+    shouldReoptimizeAfterTrip({
+      recharged: true,
+      remainingPending: [{ id: 'E', nodeId: 0 }],
+      cachedSequence: cachedSeq,
+      destNodeId: 6,
+    }),
+    true
+  );
+
+  // Manual off-route dispatch -> MUST reoptimize
+  assert.equal(
+    shouldReoptimizeAfterTrip({
+      recharged: false,
+      remainingPending: [{ id: 'A', nodeId: 1 }, { id: 'E', nodeId: 0 }],
+      cachedSequence: cachedSeq,
+      destNodeId: 11,
+    }),
+    true
+  );
+
+  // Cached route exhausted while other pending deliveries remain -> MUST reoptimize
+  assert.equal(
+    shouldReoptimizeAfterTrip({
+      recharged: false,
+      remainingPending: [{ id: 'C', nodeId: 11 }],
+      cachedSequence: [{ id: 'A', nodeId: 1 }],
+      destNodeId: 1,
+    }),
+    true
+  );
+
+  // All deliveries complete -> NO reoptimize
+  assert.equal(
+    shouldReoptimizeAfterTrip({
+      recharged: false,
+      remainingPending: [],
+      cachedSequence: cachedSeq,
+      destNodeId: 3,
+    }),
+    false
+  );
+});
+
+test('request lifecycle: superseded request sequence ignores stale response', async () => {
+  const originalFetch = globalThis.fetch;
+  let seq = 0;
+  let latestApplied = null;
+
+  globalThis.fetch = async (_url, { body, signal }) => {
+    const parsed = JSON.parse(body);
+    // First request resolves slower than second request
+    const delay = parsed.timeLeft === 75 ? 40 : 5;
+    await new Promise((r) => setTimeout(r, delay));
+    if (signal?.aborted) {
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ success: true, tag: parsed.timeLeft }),
+    };
+  };
+
+  try {
+    const run = (timeLeft) => {
+      const reqId = ++seq;
+      const controller = new AbortController();
+      const promise = fetchOptimization({ timeLeft }, { signal: controller.signal })
+        .then((res) => {
+          if (!controller.signal.aborted && reqId === seq) {
+            latestApplied = res.tag;
+          }
+        })
+        .catch((err) => {
+          if (err.name !== 'AbortError') throw err;
+        });
+      return { controller, promise };
+    };
+
+    const r1 = run(75);
+    r1.controller.abort(); // superseded by r2
+    const r2 = run(60);
+
+    await Promise.all([r1.promise, r2.promise]);
+    assert.equal(latestApplied, 60);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

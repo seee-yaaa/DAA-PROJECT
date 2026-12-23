@@ -30,7 +30,12 @@ import AlgorithmsGuideTab from './components/AlgorithmsGuideTab';
 import DataStructuresTab from './components/DataStructuresTab';
 import TeamInfoTab from './components/TeamInfoTab';
 import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
-import { buildFloydAdapter, fetchOptimization } from './api/optimizeClient';
+import {
+  buildFloydAdapter,
+  buildOptimizePayload,
+  fetchOptimization,
+  shouldReoptimizeAfterTrip,
+} from './api/optimizeClient';
 
 const DEPOT_NODE_ID = 5;
 
@@ -113,10 +118,6 @@ export default function App() {
   // Explicit backend optimization lifecycle (no calls on animation ticks or timer steps)
   useEffect(() => {
     const snap = latestSnapshotRef.current;
-    const pendingPayload = snap.deliveries
-      .filter((d) => d.status === 'pending')
-      .map(({ id, nodeId, reward, deadline }) => ({ id, nodeId, reward, deadline }));
-
     const controller = new AbortController();
     const reqId = ++requestSeqRef.current;
 
@@ -127,17 +128,17 @@ export default function App() {
     }));
 
     fetchOptimization(
-      {
+      buildOptimizePayload({
         nodes: NODES,
         roads: ROADS,
-        blockedRoads: Array.from(snap.blockedRoads),
-        trafficRoads: Array.from(snap.trafficRoads),
+        blockedRoads: snap.blockedRoads,
+        trafficRoads: snap.trafficRoads,
         courierNodeId: snap.courierNodeId,
         timeLeft: snap.timeLeft,
         battery: snap.battery,
-        deliveries: pendingPayload,
+        deliveries: snap.deliveries,
         includeComparison: snap.showCompare,
-      },
+      }),
       { signal: controller.signal }
     )
       .then((data) => {
@@ -492,17 +493,16 @@ export default function App() {
           });
 
           const remainingPending = updatedDeliveries.filter((d) => d.status === 'pending');
-          const nextCachedStop = advisor.backtracking.sequence[0];
-          const remainingCachedStops = advisor.backtracking.sequence.filter((seqOrder) =>
-            remainingPending.some((p) => p.id === seqOrder.id)
-          );
-          const stayedOnCachedPlan =
-            nextCachedStop &&
-            destNode.id === nextCachedStop.nodeId &&
-            remainingCachedStops.length > 0;
 
           // Refresh backend optimization only on recharge, off-plan dispatch, or cached tour exhaustion
-          if (recharged || (remainingPending.length > 0 && !stayedOnCachedPlan)) {
+          if (
+            shouldReoptimizeAfterTrip({
+              recharged,
+              remainingPending,
+              cachedSequence: advisor.backtracking.sequence,
+              destNodeId: destNode.id,
+            })
+          ) {
             triggerReoptimize();
           }
 

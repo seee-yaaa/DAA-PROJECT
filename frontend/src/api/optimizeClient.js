@@ -14,6 +14,66 @@ function getApiBaseUrl() {
 }
 
 /**
+ * Builds the POST /api/optimize request payload from React simulation state,
+ * filtering deliveries to pending items only.
+ */
+export function buildOptimizePayload({
+  nodes,
+  roads,
+  blockedRoads,
+  trafficRoads,
+  courierNodeId,
+  timeLeft,
+  battery,
+  deliveries,
+  includeComparison = false,
+}) {
+  const pending = Array.isArray(deliveries)
+    ? deliveries
+        .filter((d) => d && d.status === 'pending')
+        .map(({ id, nodeId, reward, deadline }) => ({ id, nodeId, reward, deadline }))
+    : [];
+
+  return {
+    nodes,
+    roads,
+    blockedRoads: blockedRoads instanceof Set ? Array.from(blockedRoads) : [...(blockedRoads || [])],
+    trafficRoads: trafficRoads instanceof Set ? Array.from(trafficRoads) : [...(trafficRoads || [])],
+    courierNodeId,
+    timeLeft,
+    battery,
+    deliveries: pending,
+    includeComparison: Boolean(includeComparison),
+  };
+}
+
+/**
+ * Determines whether a fresh backend optimization is required after a trip completes.
+ * Avoids unnecessary API calls while advancing along a valid cached Backtracking sequence.
+ */
+export function shouldReoptimizeAfterTrip({
+  recharged,
+  remainingPending,
+  cachedSequence,
+  destNodeId,
+}) {
+  if (recharged) return true;
+  if (!Array.isArray(remainingPending) || remainingPending.length === 0) return false;
+
+  const seq = Array.isArray(cachedSequence) ? cachedSequence : [];
+  const nextCachedStop = seq[0] || null;
+  const remainingCachedStops = seq.filter((seqOrder) =>
+    remainingPending.some((p) => p.id === seqOrder.id)
+  );
+  const stayedOnCachedPlan =
+    Boolean(nextCachedStop) &&
+    destNodeId === nextCachedStop.nodeId &&
+    remainingCachedStops.length > 0;
+
+  return !stayedOnCachedPlan;
+}
+
+/**
  * Calls POST /api/optimize on the Express backend and returns the parsed JSON response.
  * Rethrows AbortError unmodified when cancelled via AbortController.
  */
