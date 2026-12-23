@@ -7,6 +7,7 @@ import viteConfig from '../../vite.config.js';
 import {
   buildFloydAdapter,
   buildOptimizePayload,
+  evaluateSimulationFeasibility,
   fetchOptimization,
   shouldReoptimizeAfterTrip,
 } from './optimizeClient.js';
@@ -489,4 +490,226 @@ test('request lifecycle: superseded request sequence ignores stale response', as
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('evaluateSimulationFeasibility: handles expired deadlines, insufficient battery, unreachable, and empty feasible set', () => {
+  const nodes = [{ id: 5 }, { id: 6 }, { id: 1 }, { id: 9 }];
+  const adapter = buildFloydAdapter(
+    {
+      dist: [
+        [0, 3, 6, null],
+        [3, 0, 3, null],
+        [6, 3, 0, null],
+        [null, null, null, 0],
+      ],
+      bat: [
+        [0, 6, 12, null],
+        [6, 0, 6, null],
+        [12, 6, 0, null],
+        [null, null, null, 0],
+      ],
+      nextNode: [
+        [5, 6, 6, null],
+        [5, 6, 1, null],
+        [6, 6, 1, null],
+        [null, null, null, 9],
+      ],
+      nextRoad: [
+        [null, '5-6', '5-6', null],
+        ['5-6', null, '1-6', null],
+        ['1-6', '1-6', null, null],
+        [null, null, null, null],
+      ],
+    },
+    nodes
+  );
+  const nearestCharger = {
+    node: { id: 6 },
+    route: adapter.getPath(5, 6),
+  };
+  const emptyAdvisor = { knapsackOrders: [], backtracking: { sequence: [] } };
+
+  // 1. Expired deadline (trip 6m > deadline 4m) -> no fallback to sortedPending[0], no charger diversion
+  const expiredRes = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [{ id: 'A', nodeId: 1, reward: 15, deadline: 4 }],
+    advisor: emptyAdvisor,
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(expiredRes.hasTimeFeasibleOrder, false);
+  assert.equal(expiredRes.canReachAnyOrder, false);
+  assert.equal(expiredRes.bestOrder, null);
+  assert.equal(expiredRes.shouldCharge, false);
+
+  // 2. Insufficient battery (needs 12%, has 8%), but charger is reachable (needs 6%) -> shouldCharge = true
+  const lowBatRes = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [{ id: 'A', nodeId: 1, reward: 15, deadline: 10 }],
+    advisor: emptyAdvisor,
+    nearestCharger,
+    battery: 8,
+    timeLeft: 75,
+  });
+  assert.equal(lowBatRes.hasTimeFeasibleOrder, true);
+  assert.equal(lowBatRes.canReachAnyOrder, false);
+  assert.equal(lowBatRes.shouldCharge, true);
+  assert.equal(lowBatRes.bestOrder.id, 'A');
+
+  // 3. Unreachable delivery -> not feasible, no charger diversion
+  const unreachRes = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [{ id: 'Z', nodeId: 9, reward: 50, deadline: 60 }],
+    advisor: emptyAdvisor,
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(unreachRes.hasTimeFeasibleOrder, false);
+  assert.equal(unreachRes.canReachAnyOrder, false);
+  assert.equal(unreachRes.bestOrder, null);
+  assert.equal(unreachRes.shouldCharge, false);
+});
+
+test('evaluateSimulationFeasibility: filters stale/infeasible backtracking & knapsack candidates safely', () => {
+  // Nodes: 5 (depot), 6 (charger: 3m/6%), 1 (near: 6m/12%), 2 (far: 12m/40%), 9 (unreachable)
+  const nodes = [{ id: 5 }, { id: 6 }, { id: 1 }, { id: 2 }, { id: 9 }];
+  const adapter = buildFloydAdapter(
+    {
+      dist: [
+        [0, 3, 6, 12, null],
+        [3, 0, 3, 9, null],
+        [6, 3, 0, 6, null],
+        [12, 9, 6, 0, null],
+        [null, null, null, null, 0],
+      ],
+      bat: [
+        [0, 6, 12, 40, null],
+        [6, 0, 6, 34, null],
+        [12, 6, 0, 28, null],
+        [40, 34, 28, 0, null],
+        [null, null, null, null, 0],
+      ],
+      nextNode: [
+        [5, 6, 6, 6, null],
+        [5, 6, 1, 1, null],
+        [6, 6, 1, 2, null],
+        [6, 1, 2, 2, null],
+        [null, null, null, null, 9],
+      ],
+      nextRoad: [
+        [null, '5-6', '5-6', '5-6', null],
+        ['5-6', null, '1-6', '1-6', null],
+        ['1-6', '1-6', null, '1-2', null],
+        ['1-6', '1-2', '1-2', null, null],
+        [null, null, null, null, null],
+      ],
+    },
+    nodes
+  );
+  const nearestCharger = { node: { id: 6 }, route: adapter.getPath(5, 6) };
+
+  const orderExpired = { id: 'EXP', nodeId: 1, reward: 50, deadline: 4 }; // 6m > 4m
+  const orderUnreach = { id: 'UNR', nodeId: 9, reward: 60, deadline: 60 }; // unreachable
+  const orderFarBat = { id: 'FAR', nodeId: 2, reward: 80, deadline: 30 }; // 12m, 40% bat
+  const orderGood = { id: 'OK', nodeId: 1, reward: 25, deadline: 15 }; // 6m, 12% bat
+
+  // 1. First backtracking candidate is deadline-infeasible, second is feasible
+  const resBtDeadline = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderExpired, orderGood],
+    advisor: { backtracking: { sequence: [orderExpired, orderGood] }, knapsackOrders: [] },
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(resBtDeadline.bestOrder.id, 'OK');
+  assert.equal(resBtDeadline.shouldCharge, false);
+
+  // 2. First backtracking candidate is unreachable, another is feasible
+  const resBtUnreach = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderUnreach, orderGood],
+    advisor: { backtracking: { sequence: [orderUnreach, orderGood] }, knapsackOrders: [] },
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(resBtUnreach.bestOrder.id, 'OK');
+  assert.equal(resBtUnreach.shouldCharge, false);
+
+  // 3. First knapsack candidate is infeasible, later candidate is feasible
+  const resKsFallback = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderExpired, orderGood],
+    advisor: { backtracking: { sequence: [] }, knapsackOrders: [orderExpired, orderGood] },
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(resKsFallback.bestOrder.id, 'OK');
+  assert.equal(resKsFallback.shouldCharge, false);
+
+  // 4. First candidate is battery-infeasible (40% > 35%) while another is battery-feasible (12% <= 35%)
+  const resBatPrefer = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderFarBat, orderGood],
+    advisor: { backtracking: { sequence: [orderFarBat, orderGood] }, knapsackOrders: [orderFarBat] },
+    nearestCharger,
+    battery: 35,
+    timeLeft: 75,
+  });
+  assert.equal(resBatPrefer.canReachAnyOrder, true);
+  assert.equal(resBatPrefer.bestOrder.id, 'OK');
+  assert.equal(resBatPrefer.shouldCharge, false);
+
+  // 5. No delivery is battery-feasible, but a time-feasible delivery exists + charger reachable -> shouldCharge = true
+  const resChargeUnlock = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderFarBat],
+    advisor: { backtracking: { sequence: [] }, knapsackOrders: [] },
+    nearestCharger,
+    battery: 30,
+    timeLeft: 75,
+  });
+  assert.equal(resChargeUnlock.hasTimeFeasibleOrder, true);
+  assert.equal(resChargeUnlock.canReachAnyOrder, false);
+  assert.equal(resChargeUnlock.bestOrder.id, 'FAR');
+  assert.equal(resChargeUnlock.shouldCharge, true);
+
+  // 6. All deliveries infeasible even when charger is reachable -> bestOrder = null, shouldCharge = false
+  const resAllInfeasible = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderExpired, orderUnreach],
+    advisor: { backtracking: { sequence: [orderExpired] }, knapsackOrders: [orderUnreach] },
+    nearestCharger,
+    battery: 20, // even at low battery, no feasible order exists so no charging loop
+    timeLeft: 75,
+  });
+  assert.equal(resAllInfeasible.hasTimeFeasibleOrder, false);
+  assert.equal(resAllInfeasible.bestOrder, null);
+  assert.equal(resAllInfeasible.shouldCharge, false);
+
+  // 7. Stale/removed delivery in advisor cannot override current pending feasibility
+  const staleOrder = { id: 'STALE', nodeId: 1, reward: 99, deadline: 60 };
+  const resStale = evaluateSimulationFeasibility({
+    floydMatrix: adapter,
+    courierNodeId: 5,
+    sortedPending: [orderGood],
+    advisor: { backtracking: { sequence: [staleOrder] }, knapsackOrders: [staleOrder] },
+    nearestCharger,
+    battery: 100,
+    timeLeft: 75,
+  });
+  assert.equal(resStale.bestOrder.id, 'OK');
 });

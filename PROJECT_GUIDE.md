@@ -257,16 +257,19 @@ flowchart TD
 ## Chapter 8: Frontend Implementation
 
 - **Entry & Tabs (`frontend/src/App.jsx`):** Manages 5 tabs (`SystemOverviewTab`, `Dispatch System`, `AlgorithmsGuideTab`, `DataStructuresTab`, `TeamInfoTab`) and rules/summary modals.
-- **API Client & Adapter (`frontend/src/api/optimizeClient.js`):**
+- **API Client, Adapter & Feasibility (`frontend/src/api/optimizeClient.js`):**
   - `buildOptimizePayload`: filters `deliveries` to `status === 'pending'` and serializes `Set`s.
   - `fetchOptimization`: sends `POST /api/optimize` with `AbortController` `signal`, rethrows `AbortError`, and parses JSON safely.
   - `buildFloydAdapter`: converts JSON `null`/`NaN`/`Infinity` to `Infinity` and reconstructs `getPath(startId, targetId)` locally via `nextNode`/`nextRoad` with a hop guard.
   - `shouldReoptimizeAfterTrip`: returns `true` only on recharge, manual off-plan dispatch, or cached tour exhaustion with pending orders remaining.
-- **Simulation & UI State (`App.jsx`):**
+  - `evaluateSimulationFeasibility`: validates `backtracking.sequence` and `knapsackOrders` against current pending deliveries (`reachable`, `totalTime <= deadline`, `totalTime <= timeLeft`, `totalBattery <= battery`), preferring fully feasible orders over time-feasible-only orders, filtering out stale/infeasible candidates, and computing `shouldCharge` only when `hasTimeFeasibleOrder` is true and a charger is reachable.
+- **Simulation, Dispatch & Termination (`App.jsx`):**
   - `requestAnimationFrame` animates `courierPos` and `courierAngle` smoothly along `activeRoute.path`.
+  - **Route Preview vs. Manual vs. Automatic Dispatch:** **Follow Best Combined Route** (`setTargetNodeId`) only previews the next recommended leg on the map; **Dispatch Courier** (`dispatchToRoute`) executes a manual single-leg trip; **Auto-Dispatch** (`autoSim`) continuously steps through feasible routes/charging until completion or until no feasible delivery remains (`setAutoSim(false)` without repeated `/api/optimize` calls).
+  - `canReachCharger` is gated by `feasibility.hasTimeFeasibleOrder` so unreachable or deadline-expired queues terminate cleanly (`isStranded` / `isGameOver`) instead of looping on a charger.
   - `optTrigger` + `latestSnapshotRef` + `requestSeqRef` control when backend optimization runs, preventing API calls during animations, tab switches, node selections, or cached `Auto-Dispatch` steps.
   - Displays `Optimizing` / `Ready` / `Failed` status pill, disables dispatch and `Auto-Dispatch` when `optState.status !== 'ready'`, and provides **Retry Optimization** on backend failure.
-- **Map Visualization (`frontend/src/components/CityMap.jsx`):** Memoized `StaticCityBackdrop` + interactive roads (`Block Road`, `Traffic 2×`), nodes, delivery/expiring/delivering pins, and wheel/pointer zoom (`100%`–`260%`) & pan.
+- **Static Assets & Map Visualization (`frontend/public/favicon.svg`, `frontend/index.html`, `frontend/src/components/CityMap.jsx`):** Custom `32×32` Mini City Map SVG favicon linked in `index.html`; `CityMap.jsx` renders the memoized `StaticCityBackdrop`, interactive roads (`Block Road`, `Traffic 2×`), nodes, delivery/expiring/delivering pins, and wheel/pointer zoom (`100%`–`260%`) & pan.
 
 ---
 
@@ -290,7 +293,7 @@ flowchart TD
 
 | Suite | Command | Verified Count | What It Verifies | What It Does Not Verify |
 | :--- | :--- | :--- | :--- | :--- |
-| **Frontend Unit & Contract** | `npm --prefix frontend test` | **16 passed, 0 failed** (`13` unit + `3` contract) | `buildOptimizePayload`, `buildFloydAdapter` (14 edge cases), `fetchOptimization` errors/abort, `vite.config.js` `.env`, `shouldReoptimizeAfterTrip`, real Express + C++ contract | React DOM rendering / user clicks |
+| **Frontend Unit & Contract** | `npm --prefix frontend test` | **18 passed, 0 failed** (`15` unit + `3` integration/contract) | `buildOptimizePayload`, `buildFloydAdapter` (14 edge cases), `fetchOptimization` errors/abort, `vite.config.js` `.env`, `shouldReoptimizeAfterTrip`, `evaluateSimulationFeasibility` (expired deadlines, insufficient battery, unreachable, stale/infeasible candidate filtering, charger-unlock vs. no-feasible-work), real Express + C++ contract | React DOM rendering / user clicks |
 | **Backend API** | `npm --prefix backend test` | **11 passed, 0 failed** | `/api/health`, `/api/optimize` 30-node baseline, malformed JSON, missing fields, exact `2 MiB` boundary, C++ `400` errors, missing/directory binary (`503`), timeout child kill (`504`), bad stdout (`502`), concurrent `Promise.all` isolation | Cloud deployment networking |
 | **C++ Regression** | `test_daa_engine_static.exe` / `/tmp/test_daa_engine` | **21 passed, 0 failed** (Windows & Linux WSL) | 30-node baseline, 56-road paths, empty queue, `timeLeft = 0`, low battery, cumulative battery/deadlines, `>7` orders, `50,000`-state truncation, blocked/traffic/unreachable, invalid IDs/numbers/overflow, `200`/`2000`/`200` bounds, fair `17`-order benchmark, charger feasibility | `stdin > 2 MiB` (tested separately via CLI) |
 | **Production Build** | `npm --prefix frontend run build` | Passed (`1638` modules) | Vite bundling of React + `shared/cityGraph.json` | Runtime behavior |

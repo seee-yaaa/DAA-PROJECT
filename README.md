@@ -92,7 +92,11 @@ flowchart LR
 2. Express validates the `2 MiB` limit and top-level fields, then spawns the compiled C++ binary, passing JSON via `stdin`.
 3. The C++ engine validates all graph/order bounds, runs Merge Sort, Floyd-Warshall, 0/1 Knapsack, Backtracking, nearest-charger selection, and optional benchmarking, and writes a single JSON response to `stdout`.
 4. `buildFloydAdapter()` converts JSON `null` unreachable entries to `Infinity` and reconstructs multi-hop paths locally via `nextNode` and `nextRoad`.
-5. During `Auto-Dispatch`, the courier steps through the cached Backtracking sequence after local safety checks (`reachable`, `!blockedRoads.has()`, `deadline`, `timeLeft`, `battery`), avoiding redundant backend calls per stop.
+5. `evaluateSimulationFeasibility()` validates algorithm-selected candidates (`backtracking.sequence` and `knapsackOrders`) against current reachability, deadlines, `timeLeft`, and `battery` before selection, preferring a currently battery-feasible order while preserving charging (`shouldCharge`) when a time-feasible order requires recharging.
+6. **Preview vs. Manual vs. Automatic Dispatch:**
+   - **Follow Best Combined Route** updates `targetNodeId` to preview the next recommended route on the map and Dispatch card; it does **not** dispatch the courier.
+   - **Dispatch Courier** performs a manual single-leg dispatch along the currently previewed route.
+   - **Auto-Dispatch** is the existing automatic simulation control: it steps through the cached Backtracking sequence after local safety checks (`reachable`, `!blockedRoads.has()`, `deadline`, `timeLeft`, `battery`), diverts to a reachable charger when needed, and stops cleanly when no feasible delivery remains.
 
 ---
 
@@ -114,10 +118,12 @@ DAA-PROJECT/
 │   ├── server.js                   # HTTP server entry point (port 3001)
 │   └── test_daa_engine.cpp         # 21 C++17 regression tests
 ├── frontend/
+│   ├── public/
+│   │   └── favicon.svg                     # Custom 32x32 city-map SVG favicon
 │   ├── src/
 │   │   ├── api/
-│   │   │   ├── optimizeClient.js           # API client, payload/refresh helpers, FloydAdapter
-│   │   │   ├── optimizeClient.test.mjs     # 13 unit tests
+│   │   │   ├── optimizeClient.js           # API client, payload/refresh/feasibility helpers, FloydAdapter
+│   │   │   ├── optimizeClient.test.mjs     # 15 unit tests
 │   │   │   └── integration.test.mjs        # 3 Express + C++ contract tests
 │   │   ├── components/
 │   │   │   ├── AlgoVisualizer.jsx          # 4-step interactive algorithm walkthroughs
@@ -185,7 +191,7 @@ npm --prefix frontend run build
 ```
 
 ### Run All Tests
-- **Frontend unit & full-stack contract tests (16 tests):**
+- **Frontend unit & full-stack contract tests (18 tests: 15 unit + 3 integration/contract):**
   ```bash
   npm --prefix frontend test
   ```

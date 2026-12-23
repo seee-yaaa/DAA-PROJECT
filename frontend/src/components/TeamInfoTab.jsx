@@ -4,7 +4,7 @@ import { BadgeCheck, Hash, Sparkles, Users } from 'lucide-react';
 const TEAM_MEMBERS = [
   {
     name: 'Kolli Sai Siddu',
-    initials: 'KS',
+    initials: 'KSS',
     rollNo: '658',
     usn: '01FE25BCS418',
     tone: 'blue',

@@ -74,6 +74,99 @@ export function shouldReoptimizeAfterTrip({
 }
 
 /**
+ * Evaluates delivery feasibility, stranding state, and charging necessity
+ * without unsafe fallback to deadline-expired or unreachable orders.
+ */
+export function evaluateSimulationFeasibility({
+  floydMatrix,
+  courierNodeId,
+  sortedPending,
+  advisor,
+  nearestCharger,
+  battery,
+  timeLeft,
+}) {
+  const pending = Array.isArray(sortedPending) ? sortedPending : [];
+  let hasTimeFeasibleOrder = false;
+  let canReachAnyOrder = false;
+  let firstTimeFeasibleOrder = null;
+  let firstFullyFeasibleOrder = null;
+  let blockedByBatteryOnly = false;
+
+  const timeFeasibleIds = new Set();
+  const fullyFeasibleIds = new Set();
+
+  for (const d of pending) {
+    if (!d || d.id == null) continue;
+    const r = floydMatrix.getPath(courierNodeId, d.nodeId);
+    if (!r.reachable) continue;
+    const withinTimeAndDeadline = r.totalTime <= d.deadline && r.totalTime <= timeLeft;
+    if (!withinTimeAndDeadline) continue;
+
+    hasTimeFeasibleOrder = true;
+    timeFeasibleIds.add(d.id);
+    if (!firstTimeFeasibleOrder) firstTimeFeasibleOrder = d;
+
+    if (r.totalBattery <= battery) {
+      canReachAnyOrder = true;
+      fullyFeasibleIds.add(d.id);
+      if (!firstFullyFeasibleOrder) firstFullyFeasibleOrder = d;
+    } else {
+      blockedByBatteryOnly = true;
+    }
+  }
+
+  const btSeq = Array.isArray(advisor?.backtracking?.sequence) ? advisor.backtracking.sequence : [];
+  const ksOrders = Array.isArray(advisor?.knapsackOrders) ? advisor.knapsackOrders : [];
+
+  // Prefer a currently battery-, time-, and deadline-feasible order when one exists;
+  // otherwise select a time-feasible order so charging can unlock it.
+  const bestOrder =
+    btSeq.find((d) => d && fullyFeasibleIds.has(d.id)) ||
+    ksOrders.find((d) => d && fullyFeasibleIds.has(d.id)) ||
+    firstFullyFeasibleOrder ||
+    btSeq.find((d) => d && timeFeasibleIds.has(d.id)) ||
+    ksOrders.find((d) => d && timeFeasibleIds.has(d.id)) ||
+    firstTimeFeasibleOrder ||
+    null;
+
+  if (
+    pending.length === 0 ||
+    !hasTimeFeasibleOrder ||
+    !nearestCharger ||
+    nearestCharger.node.id === courierNodeId ||
+    nearestCharger.route.totalBattery > battery ||
+    nearestCharger.route.totalTime > timeLeft
+  ) {
+    return {
+      hasTimeFeasibleOrder,
+      canReachAnyOrder,
+      shouldCharge: false,
+      bestOrder,
+    };
+  }
+
+  const bestRoute = bestOrder ? floydMatrix.getPath(courierNodeId, bestOrder.nodeId) : null;
+  const nextOrderNeedsBattery =
+    Boolean(bestRoute?.reachable) &&
+    bestRoute.totalTime <= bestOrder.deadline &&
+    bestRoute.totalTime <= timeLeft &&
+    bestRoute.totalBattery > battery;
+
+  const shouldCharge =
+    battery <= 28 ||
+    nextOrderNeedsBattery ||
+    (btSeq.length === 0 && blockedByBatteryOnly);
+
+  return {
+    hasTimeFeasibleOrder,
+    canReachAnyOrder,
+    shouldCharge,
+    bestOrder,
+  };
+}
+
+/**
  * Calls POST /api/optimize on the Express backend and returns the parsed JSON response.
  * Rethrows AbortError unmodified when cancelled via AbortController.
  */

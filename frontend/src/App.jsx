@@ -33,6 +33,7 @@ import { INITIAL_DELIVERIES, NODES, ROADS } from './data/cityMap';
 import {
   buildFloydAdapter,
   buildOptimizePayload,
+  evaluateSimulationFeasibility,
   fetchOptimization,
   shouldReoptimizeAfterTrip,
 } from './api/optimizeClient';
@@ -281,53 +282,36 @@ export default function App() {
     };
   }, [optState.data, sortedPending]);
 
-  // Charge only when battery is actually the bottleneck (never divert solely due to an empty tour)
-  const chargerDecision = useMemo(() => {
-    const bestOrder =
-      advisor.backtracking.sequence[0] ||
-      advisor.knapsackOrders[0] ||
-      sortedPending[0] ||
-      null;
+  // Feasibility, charging decision, and end-state checks without unsafe expired-order fallback
+  const feasibility = useMemo(
+    () =>
+      evaluateSimulationFeasibility({
+        floydMatrix,
+        courierNodeId,
+        sortedPending,
+        advisor,
+        nearestCharger,
+        battery,
+        timeLeft,
+      }),
+    [floydMatrix, courierNodeId, sortedPending, advisor, nearestCharger, battery, timeLeft]
+  );
 
-    if (
-      sortedPending.length === 0 ||
-      !nearestCharger ||
-      nearestCharger.node.id === courierNodeId ||
-      nearestCharger.route.totalBattery > battery ||
-      nearestCharger.route.totalTime > timeLeft
-    ) {
-      return { shouldCharge: false, bestOrder };
-    }
-
-    const bestOrderTime = bestOrder ? floydMatrix.dist[courierNodeId][bestOrder.nodeId] : Infinity;
-    const bestOrderBat = bestOrder ? floydMatrix.bat[courierNodeId][bestOrder.nodeId] : Infinity;
-    const nextOrderNeedsBattery =
-      bestOrderTime !== Infinity && bestOrderTime <= timeLeft && bestOrderBat > battery;
-
-    const blockedByBatteryOnly =
-      advisor.backtracking.sequence.length === 0 &&
-      sortedPending.some((d) => {
-        const t = floydMatrix.dist[courierNodeId][d.nodeId];
-        const b = floydMatrix.bat[courierNodeId][d.nodeId];
-        return t !== Infinity && t <= d.deadline && t <= timeLeft && b > battery;
-      });
-
-    return {
-      shouldCharge: battery <= 28 || nextOrderNeedsBattery || blockedByBatteryOnly,
-      bestOrder,
-    };
-  }, [sortedPending, nearestCharger, courierNodeId, battery, timeLeft, advisor, floydMatrix]);
+  const chargerDecision = useMemo(
+    () => ({
+      shouldCharge: feasibility.shouldCharge,
+      bestOrder: feasibility.bestOrder,
+    }),
+    [feasibility]
+  );
 
   // Check game end states (wait for 2s expiring/delivering animation before finishing)
   const allOrdersCleared =
     deliveries.length > 0 && sortedPending.length === 0 && !hasExpiring && !hasDelivering;
   const isTimeOut = timeLeft <= 0 && sortedPending.length > 0;
-  const canReachAnyOrder = sortedPending.some((d) => {
-    const timeCost = floydMatrix.dist[courierNodeId][d.nodeId];
-    const batCost = floydMatrix.bat[courierNodeId][d.nodeId];
-    return timeCost <= timeLeft && batCost <= battery;
-  });
+  const canReachAnyOrder = feasibility.canReachAnyOrder;
   const canReachCharger =
+    feasibility.hasTimeFeasibleOrder &&
     nearestCharger &&
     nearestCharger.route.totalBattery <= battery &&
     nearestCharger.route.totalTime <= timeLeft &&
@@ -544,8 +528,8 @@ export default function App() {
         setTargetNodeId(nextOrder.nodeId);
         dispatchToRoute(nextRoute);
       } else {
+        // No feasible delivery remains; terminate Auto-Dispatch cleanly without re-requesting
         setAutoSim(false);
-        triggerReoptimize();
       }
     }, 550);
 
@@ -564,7 +548,6 @@ export default function App() {
     floydMatrix,
     blockedRoads,
     dispatchToRoute,
-    triggerReoptimize,
   ]);
 
   const handleRoadClick = (roadId) => {
