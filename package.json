@@ -1,0 +1,10 @@
+{
+  "name": "clockwork-courier",
+  "private": true,
+  "scripts": {
+    "start": "npm --prefix frontend run dev",
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "cpp": "g++ -O2 -std=c++17 backend/daa_engine.cpp -o backend/daa_engine.exe && backend/daa_engine.exe"
+  }
+}

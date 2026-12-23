@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Move, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   BUILDINGS,
   CANAL_PATH,
@@ -12,7 +13,133 @@ import {
   ROADS,
 } from '../data/cityMap';
 
-export default function CityMap({
+const StaticCityBackdrop = React.memo(function StaticCityBackdrop() {
+  return (
+    <>
+      {/* Map Ground */}
+      <rect width={MAP_WIDTH} height={MAP_HEIGHT} fill={PALETTE.mapBg} rx="16" />
+
+      {/* Subtle Neighborhood Local Streets */}
+      <g className="local-streets-layer">
+        {LOCAL_STREETS.map((d, i) => (
+          <g key={i}>
+            <path
+              d={d}
+              fill="none"
+              stroke="#DFE3E6"
+              strokeWidth="7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={d}
+              fill="none"
+              stroke="#EAECEF"
+              strokeWidth="4.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        ))}
+      </g>
+
+      {/* Clockwork Canal (Embankment + Shoreline + Water + Ripples) */}
+      <g className="water-layer">
+        <path d={CANAL_PATH} fill="none" stroke="#DDE7DC" strokeWidth="66" strokeLinecap="round" />
+        <path d={CANAL_PATH} fill="none" stroke="#9CC9DB" strokeWidth="52" strokeLinecap="round" />
+        <path d={CANAL_PATH} fill="none" stroke={PALETTE.water} strokeWidth="44" strokeLinecap="round" />
+        <path
+          d={CANAL_PATH}
+          fill="none"
+          stroke="#DDF1F8"
+          strokeWidth="2.5"
+          strokeDasharray="16 24"
+          strokeLinecap="round"
+          className="water-shimmer"
+        />
+      </g>
+
+      {/* Organic Parks, Trails, Pond & Trees */}
+      <g className="parks-layer">
+        {PARKS.map((p) => (
+          <g key={p.id}>
+            <path d={p.path} fill={PALETTE.parks} stroke="#A2C89E" strokeWidth="1.6" />
+            {p.trail && (
+              <path
+                d={p.trail}
+                fill="none"
+                stroke="#E5E4D5"
+                strokeWidth="3.5"
+                strokeDasharray="5 4"
+                strokeLinecap="round"
+              />
+            )}
+            {p.pond && (
+              <ellipse
+                cx={p.pond.cx}
+                cy={p.pond.cy}
+                rx={p.pond.rx}
+                ry={p.pond.ry}
+                fill={PALETTE.water}
+                stroke="#9AC6D7"
+                strokeWidth="1.2"
+              />
+            )}
+            {p.trees.map((t, idx) => (
+              <g key={idx}>
+                <circle cx={t.x + 2} cy={t.y + 2} r={t.r} fill="#96BD91" opacity="0.55" />
+                <circle cx={t.x} cy={t.y} r={t.r} fill="#A3CC9E" stroke="#8FB88A" strokeWidth="1" />
+              </g>
+            ))}
+            <text x={p.lx} y={p.ly} textAnchor="middle" className="zone-label">
+              {p.label}
+            </text>
+          </g>
+        ))}
+      </g>
+
+      {/* Dense City Building Clusters (2.5D architectural footprints) */}
+      <g className="buildings-layer">
+        {BUILDINGS.map((b, idx) => (
+          <g key={idx}>
+            <rect x={b.x} y={b.y + 3.5} width={b.w} height={b.h} rx={b.rx} fill="#CFD4DA" />
+            <rect
+              x={b.x}
+              y={b.y}
+              width={b.w}
+              height={b.h}
+              rx={b.rx}
+              fill={PALETTE.buildings}
+              stroke="#D4D8DD"
+              strokeWidth="1"
+            />
+            {b.w > 48 && b.h > 48 && (
+              <rect
+                x={b.x + 8}
+                y={b.y + 8}
+                width={b.w - 16}
+                height={b.h - 16}
+                rx={Math.max(2, b.rx - 2)}
+                fill="#ECEEF1"
+              />
+            )}
+          </g>
+        ))}
+      </g>
+
+      {/* Subtle District Watermark Labels */}
+      <g className="district-labels">
+        {DISTRICT_LABELS.map((d, i) => (
+          <text key={i} x={d.x} y={d.y} textAnchor="middle" className="district-text">
+            {d.text}
+          </text>
+        ))}
+      </g>
+    </>
+  );
+});
+
+function CityMap({
   courierPos,
   courierAngle = 0,
   courierNodeId,
@@ -27,6 +154,69 @@ export default function CityMap({
 }) {
   const [hoveredRoadId, setHoveredRoadId] = useState(null);
   const [hoveredNodeId, setHoveredNodeId] = useState(null);
+  const [zoomPanEnabled, setZoomPanEnabled] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0, moved: false });
+  const shellRef = useRef(null);
+
+  const updateZoom = (nextZoom) => {
+    const clamped = Math.min(2.6, Math.max(1, Number(nextZoom.toFixed(2))));
+    setZoom(clamped);
+    if (clamped === 1) {
+      setPan({ x: 0, y: 0 });
+    }
+  };
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || !zoomPanEnabled) return;
+
+    const onNativeWheel = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY < 0 ? 0.2 : -0.2;
+      setZoom((prev) => {
+        const clamped = Math.min(2.6, Math.max(1, Number((prev + step).toFixed(2))));
+        if (clamped === 1) setPan({ x: 0, y: 0 });
+        return clamped;
+      });
+    };
+
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [zoomPanEnabled]);
+
+  const handlePointerDown = (e) => {
+    if (!zoomPanEnabled || zoom <= 1) return;
+    panStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+      moved: false,
+    };
+    setIsPanning(true);
+  };
+
+  const handlePointerMove = (e) => {
+    if (!zoomPanEnabled || !isPanning) return;
+    const dx = e.clientX - panStartRef.current.x;
+    const dy = e.clientY - panStartRef.current.y;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      panStartRef.current.moved = true;
+    }
+    const maxOffset = (zoom - 1) * 260;
+    setPan({
+      x: Math.max(-maxOffset, Math.min(maxOffset, panStartRef.current.panX + dx)),
+      y: Math.max(-maxOffset, Math.min(maxOffset, panStartRef.current.panY + dy)),
+    });
+  };
+
+  const handlePointerUp = () => {
+    setIsPanning(false);
+  };
 
   const nodeMap = useMemo(() => {
     const m = new Map();
@@ -42,19 +232,112 @@ export default function CityMap({
     return m;
   }, [deliveries]);
 
+  const expiringByNode = useMemo(() => {
+    const m = new Map();
+    deliveries.forEach((d) => {
+      if (d.status === 'expiring') m.set(d.nodeId, d);
+    });
+    return m;
+  }, [deliveries]);
+
+  const deliveringByNode = useMemo(() => {
+    const m = new Map();
+    deliveries.forEach((d) => {
+      if (d.status === 'delivering') m.set(d.nodeId, d);
+    });
+    return m;
+  }, [deliveries]);
+
   const activeRoadSet = useMemo(
     () => new Set(activeRoute?.roadIds || []),
     [activeRoute]
   );
 
   return (
-    <div className="map-canvas-shell">
-      <svg
-        viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
-        className="city-svg"
-        role="img"
-        aria-label="Clockwork Courier Smart City Map"
+    <div
+      ref={shellRef}
+      className={`map-canvas-shell ${zoomPanEnabled ? 'zoom-active' : ''} ${zoomPanEnabled && zoom > 1 ? 'zoomed' : ''} ${isPanning ? 'panning' : ''}`}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+    >
+      {/* Floating Zoom & Pan Toggle + Controls */}
+      <div className="map-zoom-controls" onPointerDown={(e) => e.stopPropagation()}>
+        <button
+          type="button"
+          className={`zoom-toggle-btn ${zoomPanEnabled ? 'active' : ''}`}
+          onClick={() => {
+            setZoomPanEnabled((prev) => {
+              if (prev) setIsPanning(false);
+              return !prev;
+            });
+          }}
+          title={zoomPanEnabled ? 'Disable Zoom & Pan' : 'Enable Zoom & Pan'}
+          aria-pressed={zoomPanEnabled}
+        >
+          <Move size={13} />
+          <span>Zoom / Pan</span>
+        </button>
+
+        {zoomPanEnabled && (
+          <>
+            <button
+              type="button"
+              className="zoom-btn"
+              onClick={() => updateZoom(zoom - 0.25)}
+              disabled={zoom <= 1}
+              title="Zoom Out"
+              aria-label="Zoom Out"
+            >
+              <ZoomOut size={14} />
+            </button>
+            <span className="zoom-readout">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              className="zoom-btn"
+              onClick={() => updateZoom(zoom + 0.25)}
+              disabled={zoom >= 2.6}
+              title="Zoom In"
+              aria-label="Zoom In"
+            >
+              <ZoomIn size={14} />
+            </button>
+          </>
+        )}
+
+        {zoom > 1 && (
+          <button
+            type="button"
+            className="zoom-btn"
+            onClick={() => updateZoom(1)}
+            title="Reset Zoom"
+            aria-label="Reset Zoom"
+          >
+            <Maximize2 size={13} />
+          </button>
+        )}
+      </div>
+
+      <div
+        className="map-zoom-viewport"
+        style={{
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        }}
+        onClickCapture={(e) => {
+          if (panStartRef.current.moved) {
+            e.stopPropagation();
+            panStartRef.current.moved = false;
+          }
+        }}
       >
+        <svg
+          viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
+          className="city-svg"
+          role="img"
+          aria-label="Clockwork Courier Smart City Map"
+        >
         <defs>
           <filter id="soft-shadow" x="-20%" y="-20%" width="140%" height="140%">
             <feDropShadow dx="0" dy="3" stdDeviation="3" floodColor="#263238" floodOpacity="0.12" />
@@ -64,156 +347,8 @@ export default function CityMap({
           </filter>
         </defs>
 
-        {/* Map Ground */}
-        <rect width={MAP_WIDTH} height={MAP_HEIGHT} fill={PALETTE.mapBg} rx="16" />
-
-        {/* Subtle Neighborhood Local Streets */}
-        <g className="local-streets-layer">
-          {LOCAL_STREETS.map((d, i) => (
-            <g key={i}>
-              <path
-                d={d}
-                fill="none"
-                stroke="#DFE3E6"
-                strokeWidth="7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d={d}
-                fill="none"
-                stroke="#EAECEF"
-                strokeWidth="4.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </g>
-          ))}
-        </g>
-
-        {/* Clockwork Canal (Embankment + Shoreline + Water + Ripples) */}
-        <g className="water-layer">
-          <path
-            d={CANAL_PATH}
-            fill="none"
-            stroke="#DDE7DC"
-            strokeWidth="66"
-            strokeLinecap="round"
-          />
-          <path
-            d={CANAL_PATH}
-            fill="none"
-            stroke="#9CC9DB"
-            strokeWidth="52"
-            strokeLinecap="round"
-          />
-          <path
-            d={CANAL_PATH}
-            fill="none"
-            stroke={PALETTE.water}
-            strokeWidth="44"
-            strokeLinecap="round"
-          />
-          <path
-            d={CANAL_PATH}
-            fill="none"
-            stroke="#DDF1F8"
-            strokeWidth="2.5"
-            strokeDasharray="16 24"
-            strokeLinecap="round"
-            className="water-shimmer"
-          />
-        </g>
-
-        {/* Organic Parks, Trails, Pond & Trees */}
-        <g className="parks-layer">
-          {PARKS.map((p) => (
-            <g key={p.id}>
-              <path
-                d={p.path}
-                fill={PALETTE.parks}
-                stroke="#A2C89E"
-                strokeWidth="1.6"
-              />
-              {p.trail && (
-                <path
-                  d={p.trail}
-                  fill="none"
-                  stroke="#E5E4D5"
-                  strokeWidth="3.5"
-                  strokeDasharray="5 4"
-                  strokeLinecap="round"
-                />
-              )}
-              {p.pond && (
-                <ellipse
-                  cx={p.pond.cx}
-                  cy={p.pond.cy}
-                  rx={p.pond.rx}
-                  ry={p.pond.ry}
-                  fill={PALETTE.water}
-                  stroke="#9AC6D7"
-                  strokeWidth="1.2"
-                />
-              )}
-              {p.trees.map((t, idx) => (
-                <g key={idx}>
-                  <circle cx={t.x + 2} cy={t.y + 2} r={t.r} fill="#96BD91" opacity="0.55" />
-                  <circle cx={t.x} cy={t.y} r={t.r} fill="#A3CC9E" stroke="#8FB88A" strokeWidth="1" />
-                </g>
-              ))}
-              <text x={p.lx} y={p.ly} textAnchor="middle" className="zone-label">
-                {p.label}
-              </text>
-            </g>
-          ))}
-        </g>
-
-        {/* Dense City Building Clusters (2.5D architectural footprints) */}
-        <g className="buildings-layer">
-          {BUILDINGS.map((b, idx) => (
-            <g key={idx}>
-              <rect
-                x={b.x}
-                y={b.y + 3.5}
-                width={b.w}
-                height={b.h}
-                rx={b.rx}
-                fill="#CFD4DA"
-              />
-              <rect
-                x={b.x}
-                y={b.y}
-                width={b.w}
-                height={b.h}
-                rx={b.rx}
-                fill={PALETTE.buildings}
-                stroke="#D4D8DD"
-                strokeWidth="1"
-              />
-              {/* Subtle rooftop detail on larger buildings */}
-              {b.w > 48 && b.h > 48 && (
-                <rect
-                  x={b.x + 8}
-                  y={b.y + 8}
-                  width={b.w - 16}
-                  height={b.h - 16}
-                  rx={Math.max(2, b.rx - 2)}
-                  fill="#ECEEF1"
-                />
-              )}
-            </g>
-          ))}
-        </g>
-
-        {/* Subtle District Watermark Labels */}
-        <g className="district-labels">
-          {DISTRICT_LABELS.map((d, i) => (
-            <text key={i} x={d.x} y={d.y} textAnchor="middle" className="district-text">
-              {d.text}
-            </text>
-          ))}
-        </g>
+        {/* Memoized Static City Ground, Streets, Canal, Parks, Buildings & Labels */}
+        <StaticCityBackdrop />
 
         {/* Arterial Roads Layer */}
         <g className="roads-layer">
@@ -289,10 +424,10 @@ export default function CityMap({
                     y1={from.y}
                     x2={to.x}
                     y2={to.y}
-                    stroke="#FFFFFF"
-                    strokeWidth="1.2"
-                    strokeDasharray="6 8"
-                    opacity="0.65"
+                    stroke={road.shortcut ? '#93C5FD' : '#FFFFFF'}
+                    strokeWidth={road.shortcut ? '2' : '1.2'}
+                    strokeDasharray={road.shortcut ? '4 6' : '6 8'}
+                    opacity={road.shortcut ? '0.9' : '0.65'}
                   />
                 )}
 
@@ -412,6 +547,8 @@ export default function CityMap({
         <g className="nodes-layer">
           {NODES.map((node) => {
             const delivery = deliveryByNode.get(node.id);
+            const expiring = expiringByNode.get(node.id);
+            const delivering = deliveringByNode.get(node.id);
             const isCurrent = courierNodeId === node.id;
             const isTarget = targetNodeId === node.id;
             const isHovered = hoveredNodeId === node.id;
@@ -442,6 +579,28 @@ export default function CityMap({
                     fill={PALETTE.delivery}
                     opacity="0.22"
                     className="delivery-pulse"
+                  />
+                )}
+
+                {/* Expiring / Missed SLA Shockwave Ring */}
+                {expiring && (
+                  <circle
+                    r="26"
+                    fill="none"
+                    stroke="#EF4444"
+                    strokeWidth="3"
+                    className="expire-pulse"
+                  />
+                )}
+
+                {/* Delivered Green Shockwave Ring */}
+                {delivering && (
+                  <circle
+                    r="26"
+                    fill="none"
+                    stroke="#10B981"
+                    strokeWidth="3"
+                    className="deliver-pulse"
                   />
                 )}
 
@@ -516,9 +675,51 @@ export default function CityMap({
                       {delivery.id}
                     </text>
                     <g transform="translate(0, -44)">
-                      <rect x="-24" y="-9" width="48" height="17" rx="8.5" fill="#263238" />
+                      <rect x="-30" y="-9" width="60" height="17" rx="8.5" fill="#263238" />
                       <text y="3" textAnchor="middle" className="delivery-pts-text">
-                        +{delivery.reward} pts
+                        +{delivery.reward} points
+                      </text>
+                    </g>
+                  </g>
+                )}
+
+                {/* Animated Expiring Pin (2-second shake & fade) */}
+                {expiring && (
+                  <g transform="translate(0, -18)" className="expiring-pin">
+                    <path
+                      d="M 0 0 C -8 -10 -14 -16 -14 -24 A 14 14 0 1 1 14 -24 C 14 -16 8 -10 0 0 Z"
+                      fill="#EF4444"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.8"
+                    />
+                    <text y="-20" textAnchor="middle" className="delivery-tag-text">
+                      ✕
+                    </text>
+                    <g transform="translate(0, -44)">
+                      <rect x="-32" y="-9" width="64" height="17" rx="8.5" fill="#DC2626" />
+                      <text y="3" textAnchor="middle" className="delivery-pts-text">
+                        {expiring.id} · MISSED
+                      </text>
+                    </g>
+                  </g>
+                )}
+
+                {/* Animated Delivered Pin (2-second green celebrate & fade) */}
+                {delivering && (
+                  <g transform="translate(0, -18)" className="delivering-pin">
+                    <path
+                      d="M 0 0 C -8 -10 -14 -16 -14 -24 A 14 14 0 1 1 14 -24 C 14 -16 8 -10 0 0 Z"
+                      fill="#10B981"
+                      stroke="#FFFFFF"
+                      strokeWidth="1.8"
+                    />
+                    <text y="-20" textAnchor="middle" className="delivery-tag-text">
+                      ✓
+                    </text>
+                    <g transform="translate(0, -44)">
+                      <rect x="-38" y="-9" width="76" height="17" rx="8.5" fill="#059669" />
+                      <text y="3" textAnchor="middle" className="delivery-pts-text">
+                        {delivering.id} · +{delivering.reward}
                       </text>
                     </g>
                   </g>
@@ -539,7 +740,8 @@ export default function CityMap({
           {/* Directional Navigation Arrow */}
           <path d="M 6 0 L -4 -5 L -2 0 L -4 5 Z" fill="#FFFFFF" />
         </g>
-      </svg>
+        </svg>
+      </div>
 
       {/* Floating Legend / Mode Hint */}
       <div className="map-floating-hint">
@@ -553,3 +755,5 @@ export default function CityMap({
     </div>
   );
 }
+
+export default React.memo(CityMap);
