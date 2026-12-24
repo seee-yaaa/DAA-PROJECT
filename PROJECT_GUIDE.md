@@ -1,194 +1,336 @@
-# Clockwork Courier — Complete Project Guide
+# Clockwork Courier — Complete Technical Guide & Project Report
 
-> **Smart City Electric Courier Dispatch & Route Optimization System**  
-> **Team:** Team Void (`Kolli Sai Siddu`, `Prathamesh Patil`, `Siya Shekhawat`)  
-> **Alignment:** Sustainable Cities & Communities (United Nations Goal 11)
-
----
-
-## 1. What This Project Is
-
-**Clockwork Courier** is an interactive smart-city delivery dispatch simulator built to demonstrate **Design and Analysis of Algorithms (DAA)** concepts in a real-world urban logistics scenario.
-
-You manage an electric courier starting at **Central Depot (Node 5)** across a **30-intersection, 56-road** city grid with **4 charging stations**, **10 initial delivery requests (`A`–`J`)**, dynamic traffic/road blockages, battery limits, and strict delivery deadlines—all inside a single **75-minute Fleet Window**.
-
-### Key Capabilities
-- **Interactive 30-Node City Map:** Zoomable/pannable SVG map (`100%`–`260%`) with arterial roads, canal bridges, express shortcuts, parks, and buildings.
-- **Live Road Incidents:** Click any road to simulate a **Road Blockage (`∞` cost)** or **2× Traffic Congestion**.
-- **Combined 4-Stage Optimization Pipeline:** Combines **Floyd-Warshall**, **Merge Sort**, **0/1 Knapsack**, and **Backtracking** into a single unified recommendation (**Follow Best Combined Route**) and **Auto-Dispatch** mode.
-- **Dynamic Request Management:** Add custom requests, generate sensible sample requests (**Fill Sample**), delete individual requests, or **Clear All**—with live recomputation across the entire pipeline.
-- **Educational Tabs:** Dedicated tabs for **System Overview**, **Live Dispatch System**, **How Algorithms Work** (with interactive step-by-step visualizers), **Data Structures Used**, and **Team Info**.
+> **Smart City Electric Courier Dispatch & Route Optimization System**
+> **Team Void:** Kolli Sai Siddu (`658` / `01FE25BCS418`), Prathamesh Patil (`620` / `01FE25BCS343`), Siya Shekhawat (`653` / `01FE25BCS413`)
+> **Alignment:** Sustainable Cities & Communities (UN Sustainable Development Goal 11)
 
 ---
 
-## 2. Team Void
+## Chapter 1: Introduction
 
-| Name | Roll No | USN |
-| :--- | :--- | :--- |
-| **Kolli Sai Siddu** | `658` | `01FE25BCS418` |
-| **Prathamesh Patil** | `620` | `01FE25BCS343` |
-| **Siya Shekhawat** | `653` | `01FE25BCS413` |
+### 1.1 What the Project Is
+**Clockwork Courier** is an interactive smart-city electric vehicle (EV) courier dispatch simulator built to demonstrate **Design and Analysis of Algorithms (DAA)** concepts in a realistic urban logistics setting. Users manage an electric courier starting at **Central Depot (Node `5`)** across a **30-intersection, 56-road** city grid containing **4 charging stations** (`CHG1`–`CHG4`) and **10 initial delivery requests** (`A`–`J`) within a **75-minute Fleet Window**.
 
----
+### 1.2 The Real-World Problem & Why It Is Challenging
+Urban last-mile delivery is a constrained combinatorial optimization problem. A courier cannot simply pick the highest-paying order or the nearest intersection because:
+1. **Tight Deadlines:** Visiting a high-reward distant node first may cause multiple urgent nearby orders to expire.
+2. **Battery Range:** EVs consume energy on every road segment; running out of battery strands the courier unless a charging hub is visited in time.
+3. **Dynamic Disruptions:** Road closures and traffic congestion alter shortest paths and energy costs mid-shift, invalidating static pre-planned routes.
 
-## 3. City Network & Map Specifications
+### 1.3 Role of Design and Analysis of Algorithms (DAA)
+Classical DAA paradigms address distinct facets of this problem:
+- **Divide & Conquer (`Merge Sort`):** Maintains a deterministic priority ordering of pending orders by earliest deadline.
+- **Graph Optimization (`Floyd-Warshall`):** Precomputes all-pairs shortest travel time and battery matrices so route queries and multi-stop tour evaluations run in $O(1)$ per lookup.
+- **Dynamic Programming (`0/1 Knapsack`):** Computes an $O(n \cdot T)$ subset reward bound within the remaining Fleet Window $T$.
+- **Backtracking with Branch-and-Bound:** Searches over feasible order permutations to find a valid chained multi-stop tour that satisfies cumulative deadlines and battery limits.
+- **Priority Queue (`Min-Heap`):** Demonstrates $O(1)$ peek / $O(\log n)$ urgent-order extraction in efficiency comparisons.
 
-Defined in `frontend/src/data/cityMap.js`:
-- **Grid Size:** `6 × 5` (`30` intersections, `1440 × 930` SVG canvas).
-- **Roads:** `56` bidirectional roads, including:
-  - Standard East-West & North-South avenues (`3–4 mins`, `6–8%` battery).
-  - Canal bridges across Clockwork Canal (`5 mins`, `10%` battery).
-  - Diagonal Express Shortcuts (`4–5 mins`, `7–9%` battery).
-- **Special Nodes:**
-  - **Central Depot:** Node `5` (`DEPOT`) — starting point of the courier.
-  - **4 Charging Stations:**
-    - Node `6`: Greenway Charge (`CHG1`)
-    - Node `13`: Eastside Charge (`CHG2`)
-    - Node `17`: South Charge (`CHG3`)
-    - Node `22`: Bayview Charge (`CHG4`)
-- **Initial 10 Single-Cycle Orders (`A`–`J`):**
-  - `A` (Node 1, `+15` value, `10m` deadline)
-  - `E` (Node 0, `+25` value, `14m` deadline)
-  - `C` (Node 11, `+30` value, `16m` deadline)
-  - `G` (Node 15, `+35` value, `20m` deadline)
-  - `H` (Node 3, `+40` value, `24m` deadline)
-  - `D` (Node 18, `+45` value, `28m` deadline)
-  - `F` (Node 9, `+40` value, `32m` deadline)
-  - `I` (Node 14, `+50` value, `36m` deadline)
-  - `B` (Node 4, `+55` value, `40m` deadline)
-  - `J` (Node 19, `+60` value, `44m` deadline)
+### 1.4 Scope & Expected Outcomes
+- **Implemented Scope:** Single-courier, single-cycle (`75m`) simulator with interactive SVG map, live road incidents, custom/sample request management, automated multi-stop dispatch, and an authoritative C++17 backend accessed via an Express API.
+- **Expected Outcomes:** Accurate route optimization under dynamic road/battery constraints, transparent visual walkthroughs of DAA execution, and clean separation between UI state (React) and algorithm computation (C++17).
 
 ---
 
-## 4. System Rules & Formulas
+## Chapter 2: Problem Definition and Requirements
 
-### A. Fleet Window & Deadlines
-- **Starting Fleet Window:** `75m` (single cycle).
-- **Trip Time Deduction:**
-  $$\text{timeLeft} = \max(0, \text{timeLeft} - \text{tripTime})$$
-- **Deadline Decay:** After every trip, all remaining pending requests update:
-  $$\text{deadline} = \text{deadline} - \text{tripTime}$$
-- **Along-the-Way (En-Route) Delivery:** If the courier passes through a node that has a pending request and $\text{arrivalTime}[\text{node}] \le \text{deadline}$, that request is delivered automatically en route (2-second green celebration animation).
+### 2.1 Graph Model
+The city network (`shared/cityGraph.json`) is a weighted undirected graph $G = (V, E)$:
+- **Vertices ($|V| = 30$):** Intersections `0`–`29` arranged on a $6 \times 5$ grid (`1440 × 930` SVG canvas):
+  - **Depot:** Node `5` (`Central Depot`, `DEPOT`) — starting location.
+  - **Charging Stations (4):** Node `6` (`CHG1`), Node `13` (`CHG2`), Node `17` (`CHG3`), Node `22` (`CHG4`).
+  - **Standard Intersections (25):** Remaining nodes (`N0`–`N29`).
+- **Edges ($|E| = 56$):** Bidirectional roads with integer base weights:
+  - `time` (`3–5` mins) and `battery` (`6–10%`, `2%` per minute on standard avenues/bridges; `7%` for `4m` shortcuts, `9%` for `5m` bridge shortcuts).
+  - Optional metadata: `bridge: true`, `shortcut: true`.
 
-### B. Battery & Smart Charging
-- **Starting Battery:** `100%`.
-- **Standard Road Drain:** `2%` per minute (`time × 2`).
-- **Shortcut Road Drain:** `7%` for `4m` shortcuts, `9%` for `5m` bridge shortcuts.
-- **Charging Formula:** Stopping at any green charger (`CHG1`–`CHG4`) restores `+50%`:
+### 2.2 Delivery Requests, Constraints & Simulation Rules
+- **Initial Orders (`A`–`J`):** 10 orders (`reward` `15–60`, `deadline` `10–44m`).
+- **Fleet Window (`timeLeft`):** Starts at `75m`; each trip deducts `tripTime` (`timeLeft = max(0, timeLeft - tripTime)`).
+- **Deadline Decay:** After every trip, each remaining pending order's deadline decreases by `tripTime`.
+- **En-Route Delivery:** Any pending order at an intermediate node passed along the active route with `arrivalTime <= deadline` is delivered automatically en route (`+reward`, 2-second green animation).
+- **Battery & Charging:** Starts at `100%`. Stopping at any charger (`destNode.type === 'charger'`) restores `+50%`:
   $$\text{battery} = \min(100, \text{battery} + 50)$$
-- **Smart-Charge Trigger (Auto-Dispatch & Optimizer Button):** Automatically recommends or diverts to `nearestCharger` when:
-  1. $\text{battery} \le 28\%$, **OR**
-  2. Backtracking finds no valid tour with the current battery, **OR**
-  3. The next recommended order requires more battery than currently available ($\text{nextOrderBattery} > \text{battery}$).
+- **Road Incidents:**
+  - **Block Road:** Edge excluded from Floyd-Warshall ($\text{cost} = \infty$).
+  - **Traffic (`2×`):** $\text{edgeTime} = \text{baseTime} \times 2$ and $\text{edgeBattery} = \text{llround}(\text{baseBattery} \times 1.5)$.
+- **On-Time Rate (`satisfaction`):** Starts at `100%`; each missed/impossible order deducts `15%` (`max(0, rate - 15 * missedCount)`).
+- **Sample Request Pricing (`Fill Sample`):** Uses Floyd-Warshall shortest time $t$ from `courierNodeId` (fallback `12m` if unreachable):
+  $$\text{Value} = 10 + 3 \times t, \qquad \text{Deadline} = \max\left(8,\; \lceil 1.6 \times t \rceil\right)$$
 
-### C. Traffic & Road Blockages
-- **Block Road:** Edge is excluded from Floyd-Warshall ($\text{cost} = \infty$), forcing live rerouting across all `30 × 30` pairs.
-- **Traffic (2×):**
-  $$\text{edgeTime} = \text{baseTime} \times 2$$
-  $$\text{edgeBattery} = \text{round}(\text{baseBattery} \times 1.5)$$
-
-### D. Sample Request Pricing (`Fill Sample`)
-When clicking **Fill Sample**, a random (preferably unused) destination node is selected and priced using Floyd-Warshall's shortest travel time $t$ from the courier's current node (fallback $12\text{m}$ if unreachable):
-$$\text{Value} = 10 + 3 \times t$$
-$$\text{Deadline} = \max\left(8,\; \lceil 1.6 \times t \rceil\right)$$
-
-### E. On-Time Rate & Missed Deadlines
-- **Starting On-Time Rate:** `100%`.
-- **Missed Condition:** A pending request expires if $\text{remainingDeadline} \le 0$, if passed after its deadline, or if it becomes impossible to reach from the destination ($\text{dist}[\text{dest}][\text{node}] > \text{remainingDeadline}$).
-- **Penalty:** Plays a 2-second red shake/fade animation and deducts `15%` per missed request:
-  $$\text{On-Time Rate} = \max(0, \text{On-Time Rate} - 15\% \times \text{missedCount})$$
-
-### F. Cycle End Conditions
-The **Dispatch Cycle Summary** modal appears when the courier is idle, animations have finished, and any of the following occur:
-1. **Dispatch Cycle Complete:** At least one order existed and all pending requests are resolved (`sortedPending.length === 0`).
-2. **Fleet Window Closed:** `timeLeft <= 0` with pending requests remaining.
-3. **Battery Range Exceeded:** No pending request and no charging station is reachable with remaining `battery` and `timeLeft`.
+### 2.3 Implemented vs. Future Functionality
+- **Implemented:** Single-courier simulation, 30-node static graph, dynamic road incidents, custom/sample orders, C++17 optimization API, automated dispatch, interactive visualizers.
+- **Not Implemented (Future Scope):** Multi-courier fleet routing, persistent database storage, user authentication, live external map/traffic APIs.
 
 ---
 
-## 5. Algorithms & How They Work Together
+## Chapter 3: Technology Stack and Design Decisions
 
-### Individual Algorithms
-
-| Algorithm | File / Function | Complexity | Role in System |
+| Technology | Used In | Why Selected | Alternatives Considered & Why Not Selected |
 | :--- | :--- | :--- | :--- |
-| **Floyd-Warshall** | `pathfinding.js` (`computeFloydWarshall`) | `O(V³)` build, `O(1)` query | Precomputes all-pairs shortest time, battery, and `nextNode[][]` paths across all `30` nodes whenever roads change. |
-| **Merge Sort** | `daaAlgorithms.js` (`mergeSortDeliveries`) | `O(n log n)` | Sorts pending requests by ascending `deadline` (tie-break: higher `reward`) so urgent requests stay at the front. |
-| **0/1 Knapsack (DP)** | `daaAlgorithms.js` (`dpKnapsackOrders`) | `O(n · T)` | Scans all `n` pending requests and selects the maximum-value subset fitting inside remaining Fleet Window `T`. |
-| **Backtracking** | `daaAlgorithms.js` (`backtrackTour`) | Pruned `7`-stop DFS | Sequences the Knapsack-selected subset into the optimal chained multi-stop tour, pruning on deadline, window, or battery overflow. |
-| **Min-Heap** | `daaAlgorithms.js` (`MinHeap`) | `O(1)` peek, `O(log n)` pop | Used in the **Compare** benchmark (`runSyllabusComparison`) to contrast `O(log n)` urgent extraction vs `O(n²)` naive sorting. |
-
-### Combined 4-Stage Pipeline Flow
-1. **Floyd-Warshall** builds the `30 × 30` time and battery matrices whenever road blockages or `2×` traffic change.
-2. **Merge Sort** orders all pending requests by earliest deadline (`sortedPending`).
-3. **0/1 Knapsack** scans **all** `sortedPending` requests (10+ orders) using Floyd-Warshall travel times and outputs the highest-value feasible subset (`knapsackOrders`).
-4. **Backtracking** takes **only `knapsackOrders`** (up to 7 candidates) and finds the exact deadline-safe, battery-safe stop sequence (`advisor.backtracking.sequence`).
-
-> **Why this pipeline works well:** Backtracking is capped at `7` candidates (`7! = 5,040` max orderings) to stay instant (`< 1ms`). Without Knapsack, high-value orders past index `7` (such as `I`, `B`, `J`) would be ignored until earlier orders finished. With **Merge Sort → 0/1 Knapsack → Backtracking**, Knapsack scans all `n` orders first and feeds the best candidates into Backtracking.
+| **React 19 + JavaScript** | `frontend/src/` | Component-based reactive UI, clean state/hook lifecycle for SVG animation and API orchestration. | Vanilla DOM manipulation (harder to synchronize HUD, map, and modals); TypeScript (omitted to keep setup lightweight and consistent with existing JS codebase). |
+| **Vite 6** | `frontend/vite.config.js` | Fast ES-module dev server with built-in `/api` proxy (`loadEnv`) and compact production bundle. | Create React App (deprecated/slower); Webpack (heavier configuration). |
+| **Node.js + Express 4** | `backend/server.js`, `backend/app.js` | Lightweight HTTP orchestration layer: handles JSON parsing, `2 MiB` payload limits, CORS, and `child_process.spawn` cleanly across Windows and Linux. | Pure C++ HTTP server (`cpp-httplib` / `Crow`: requires Winsock linking on Windows and manual HTTP/CORS boilerplate); keeping DAA in JS (less suitable for demonstrating systems-level C++ DAA implementation). |
+| **C++17 (`g++`)** | `backend/daa_engine.hpp`, `backend/daa_engine.cpp` | Native compiled performance for $O(V^3)$ graph, DP, and backtracking search; strict type safety and `64-bit` (`long long`) arithmetic. | Python backend (slower inner loops for backtracking/brute-force); WebAssembly/Emscripten (does not demonstrate a separate Backend API → C++ Engine architecture). |
+| **`nlohmann/json` (`v3.11.3`, MIT)** | `backend/include/nlohmann/json.hpp` | Single-header, widely adopted C++ JSON parser with zero runtime dependencies; vendored for reproducible offline builds. | Custom hand-written JSON parser (error-prone on escapes/unicode/malformed input); RapidJSON (less ergonomic API). |
+| **`child_process.spawn`** | `backend/engineRunner.js` | Direct argument-array execution (`[]`, no shell) isolates each request's `stdin`/`stdout`, enforces `5s` timeout (`SIGKILL`), and caps output (`16 MiB`). | `exec` / shell strings (command-injection risk); persistent worker IPC (more complex crash recovery). |
+| **`node:test` + C++ `assert`** | `frontend/src/api/*.test.mjs`, `backend/tests/api.test.mjs`, `backend/test_daa_engine.cpp` | Built into Node.js (`>= 20`) and C++ standard library with zero external test-runner dependencies. | Jest / Vitest / GoogleTest (adds extra dependency weight unnecessary for current test scope). |
 
 ---
 
-## 6. Data Structures Used
+## Chapter 4: System Architecture
 
-Implemented across `cityMap.js`, `pathfinding.js`, `daaAlgorithms.js`, `App.jsx`, and `CityMap.jsx`:
+### 4.1 End-to-End Architecture
 
-1. **Weighted Undirected Graph (`NODES[]` & `ROADS[]`):** Models the 30 intersections and 56 bidirectional edges with time and battery weights.
-2. **2D All-Pairs Matrices (`dist[][]`, `bat[][]`, `nextNode[][]`, `nextRoad[][]`):** `30 × 30` arrays enabling `O(1)` distance/battery lookups and path reconstruction.
-3. **2D Dynamic Programming Table (`dp[n + 1][T + 1]`):** Stores subproblem rewards for 0/1 Knapsack in `O(n · T)` and reconstructs `chosenIds`.
-4. **Hash Sets & Lookup Maps (`Set` & `Map`):**
-   - `blockedRoads` & `trafficRoads` (`Set`) for `O(1)` incident checks.
-   - `arrivalTimeByNode`, `nodeMap`, `deliveryByNode`, `deliveringByNode`, `expiringByNode` (`Map`) for `O(1)` en-route delivery and rendering lookups.
-5. **Min-Heap (`MinHeap` flat array):** Complete binary tree stored in an array (`parent = (i - 1) / 2`) for `O(log n)` extraction in the efficiency comparison.
-6. **Recursion Call Stack (`seq[]`) & Visited Array (`used[]`):** Tracks the active multi-stop candidate tour and prevents revisiting orders during Backtracking.
+```mermaid
+flowchart TB
+    subgraph Client["Frontend (React 19 + Vite)"]
+        App["App.jsx\n(Simulation State & Refresh Triggers)"]
+        OptClient["optimizeClient.js\n(buildOptimizePayload, fetchOptimization,\nbuildFloydAdapter, shouldReoptimizeAfterTrip)"]
+        Map["CityMap.jsx\n(30-Node SVG Renderer)"]
+        Graph["shared/cityGraph.json\n(via frontend/src/data/cityMap.js)"]
+    end
 
----
+    subgraph Server["Backend API (Node.js + Express)"]
+        Express["app.js\n(CORS, 2 MiB limit, /api/health, /api/optimize)"]
+        Runner["engineRunner.js\n(spawn, 5s timeout, 16 MiB cap, isFile check)"]
+    end
 
-## 7. Application Tabs & Controls
+    subgraph Engine["C++17 DAA Engine"]
+        CLI["daa_engine.cpp\n(2 MiB bounded stdin, JSON parse)"]
+        Core["daa_engine.hpp\n(Validation + DAA Algorithms)"]
+    end
 
-1. **`1. What the System Is` (`SystemOverviewTab.jsx`):** Animated mini-city preview, core problem summary, smart courier logic, sustainability impact, 4-stage pipeline overview, and key metrics.
-2. **`2. Dispatch System` (`App.jsx` + `CityMap.jsx`):**
-   - **Map Toolbar:** `Select & Block`, `Block Road`, `Traffic (2×)`, plus map legend.
-   - **Map Container:** `Zoom / Pan` toggle button (non-passive wheel zoom `100%`–`260%` + pointer/touch pan when enabled).
-   - **Right Sidebar (Desktop) / Top Bar (Mobile):** Live Telemetry (`Fleet Window`, `Battery`, `Value Delivered`, `On-Time Rate`), `Auto-Dispatch`, `Overview` modal, `Reset`, **Selected Route & Dispatch**, and **Route & Dispatch Optimizer** (`Follow Best Combined Route` / `Recharge First` + `Compare`).
-   - **Bottom Horizontal Strip:** **Active Requests** displayed as horizontal-scrolling vertical bars with per-request **Delete**, **Fill Sample**, **Clear All**, and **+ Add Request** (plus 2s auto-scroll & green/blue blink highlight on add).
-3. **`3. How Algorithms Work` (`AlgorithmsGuideTab.jsx` + `AlgoVisualizer.jsx`):** Interactive 4-step visual walkthroughs (`Auto Play`, `Step`, `Reset`) and 3-card step breakdowns for Merge Sort, Floyd-Warshall, 0/1 Knapsack, and Backtracking.
-4. **`4. Data Structures Used` (`DataStructuresTab.jsx`):** Visual cards with diagrams/tables showing each data structure and why it is used.
-5. **`5. Team Info` (`TeamInfoTab.jsx`):** Profile cards for **Team Void** members.
-
----
-
-## 8. Project Structure & Running Locally
-
-```text
-clockwork_courier/
-├── backend/
-│   └── daa_engine.cpp          # C++ DAA reference engine
-├── frontend/
-│   ├── index.html
-│   ├── package.json
-│   └── src/
-│       ├── App.jsx             # Main state, simulation loop, optimizer & modals
-│       ├── index.css           # Gradients, animations, responsive & touch styles
-│       ├── components/
-│       │   ├── CityMap.jsx             # 30-node interactive SVG map + zoom/pan
-│       │   ├── SystemOverviewTab.jsx   # Tab 1: Overview
-│       │   ├── AlgorithmsGuideTab.jsx  # Tab 3: Algorithm explanations
-│       │   ├── AlgoVisualizer.jsx      # Tab 3: 4-step interactive visualizers
-│       │   ├── DataStructuresTab.jsx   # Tab 4: Data structures visual guide
-│       │   └── TeamInfoTab.jsx         # Tab 5: Team Void cards
-│       ├── data/
-│       │   └── cityMap.js              # 30 nodes, 56 roads, 10 initial orders
-│       └── utils/
-│           ├── pathfinding.js          # Floyd-Warshall O(V³) all-pairs engine
-│           └── daaAlgorithms.js        # Merge Sort, Knapsack, Backtracking, MinHeap
-├── package.json                # Root scripts (dev, build, cpp)
-├── vercel.json                 # Vercel build & output config (frontend/dist)
-└── PROJECT_GUIDE.md            # This complete guide
+    Graph --> App
+    App --> OptClient
+    OptClient -->|"HTTP POST /api/optimize"| Express
+    Express --> Runner
+    Runner -->|"stdin JSON"| CLI
+    CLI --> Core
+    Core -->|"stdout JSON"| CLI
+    CLI --> Runner
+    Runner --> Express
+    Express --> OptClient
+    OptClient -->|"FloydAdapter + Advisor"| App
+    App --> Map
 ```
 
-### Commands
-- **Run Development Server:** `npm run dev` (runs Vite in `frontend/`)
-- **Build Production Bundle:** `npm run build` (outputs to `frontend/dist`)
-- **Deploy to Vercel:**
-  - `vercel.json` is configured at the root (`buildCommand: "npm --prefix frontend run build"`, `outputDirectory: "frontend/dist"`).
-  - Either import the GitHub repo (`seee-yaaa/DAA-PROJECT`, branch `startfromhere`) in Vercel, or run `vercel login` and `vercel --prod`.
+### 4.2 Layer Responsibilities & Request Lifecycle
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant React as App.jsx / optimizeClient.js
+    participant Express as Express API (app.js + engineRunner.js)
+    participant Cpp as C++17 Engine (daa_engine)
+
+    User->>React: Initial Load / Road Incident / Queue Edit / Reset / Compare
+    React->>React: Increment optTrigger, create AbortController + reqId
+    React->>Express: POST /api/optimize (pending deliveries + graph + state)
+    Express->>Express: Validate <= 2 MiB & required top-level fields
+    Express->>Cpp: spawn(daa_engine) + write JSON to stdin
+    Cpp->>Cpp: Validate bounds (<=200 nodes, <=2000 roads, <=200 deliveries)
+    Cpp->>Cpp: Run Merge Sort, Floyd-Warshall, Knapsack, Backtracking, Charger, Benchmark
+    Cpp-->>Express: stdout JSON (exit 0) or error JSON (exit 1)
+    Express-->>React: HTTP 200 JSON (or 400/413/502/503/504)
+    React->>React: Discard if aborted or reqId != requestSeqRef.current
+    React->>React: buildFloydAdapter() converts null -> Infinity
+    React-->>User: Render route, optimizer cards & enable dispatch
+```
+
+### 4.3 Error Handling & Stale-Response Protection
+- **Frontend:** `AbortController` cancels superseded `fetch` calls; `requestSeqRef` discards any late response if a newer request was issued (`reqId !== requestSeqRef.current`). On non-abort errors, `autoSim` is paused, dispatches are disabled, and a **Retry Optimization** button is shown.
+- **Backend:** Returns `400` for malformed JSON/missing fields/C++ validation errors, `413` for `> 2 MiB` payloads, `503` if the C++ binary is missing/non-file, `504` on `5s` timeout (`SIGKILL`), and `502` on engine crash or invalid stdout JSON. Never exposes filesystem paths or stack traces.
+
+---
+
+## Chapter 5: Data Structures and Graph Representation
+
+Implemented across `shared/cityGraph.json`, `backend/daa_engine.hpp`, and `frontend/src/api/optimizeClient.js`:
+
+1. **Weighted Undirected Graph (`CityNode[]`, `RoadEdge[]`):**
+   - Nodes store `id` and `type` (`"intersection"`, `"depot"`, `"charger"`).
+   - Roads store `id`, `fromId`, `toId`, `fromIdx`, `toIdx`, `baseTime`, `baseBattery`.
+   - *Alternative:* Adjacency lists save memory on sparse graphs, whereas edge lists + $V \times V$ matrices are ideal for $V = 30$ because Floyd-Warshall requires dense $O(V^2)$ tables.
+2. **Node ID Index Map (`unordered_map<int, int>` in C++, `Map<id, idx>` in JS):**
+   - Maps arbitrary non-negative node IDs to dense `0..V-1` matrix indices, decoupling matrix indexing from external IDs.
+3. **2D All-Pairs Matrices (`dist[][]`, `bat[][]`, `nextNodeIdx[][]`, `nextRoadId[][]`):**
+   - `long long` (`64-bit`) matrices in C++ prevent addition overflow; unreachable cells serialize as JSON `null` and are converted back to `Infinity` by `buildFloydAdapter()`.
+4. **2D Dynamic Programming Table (`vector<vector<long long>> dp[n + 1][T + 1]`):**
+   - Bounded by `MAX_DELIVERIES = 200` and `MAX_TIME_LEFT = 10000` (worst-case `201 × 10,001 × 8B ≈ 16 MB`).
+5. **Hash Sets & Maps (`unordered_set<string>` / `Set` / `Map`):**
+   - `blockedRoads` and `trafficRoads` provide $O(1)$ incident checks; `nodeIdToIdx` and `byId` maps enable $O(1)$ lookups during path reconstruction and UI rendering.
+6. **Min-Heap (`MinHeap<Delivery, Compare>` flat `std::vector`):**
+   - Complete binary tree stored in a contiguous array (`parent = (i - 1) / 2`, `left = 2i + 1`, `right = 2i + 2`) for cache-friendly $O(\log n)$ push/pop and $O(1)$ peek.
+7. **Recursion Stack & Visited Array (`currSeq[]`, `used[]`):**
+   - Tracks the active candidate tour in `backtrackTour` and prevents revisiting an order within a branch.
+
+---
+
+## Chapter 6: Detailed Algorithm Analysis
+
+### 6.1 Merge Sort (`mergeSortDeliveries`, `backend/daa_engine.hpp:113–135`)
+- **Purpose:** Orders pending deliveries deterministically by urgency.
+- **How It Works:** Recursively splits `deliveries[l..r]` at `m = l + (r - l) / 2` and merges halves comparing `left[i].deadline < right[j].deadline` (tie-breaker: `left[i].reward > right[j].reward`).
+- **Selection & Alternative:** Chosen over Quick Sort ($O(n^2)$ worst-case) and Insertion Sort ($O(n^2)$) because Merge Sort guarantees $O(n \log n)$ worst-case time and stability.
+- **Complexity:** Time $O(n \log n)$, Space $O(n)$ (auxiliary subarrays).
+- **Example:** `[B(40m), A(10m), E(14m)]` → `[A(10m), E(14m), B(40m)]`.
+
+### 6.2 Floyd-Warshall (`computeFloydWarshall`, `backend/daa_engine.hpp:144–197`)
+- **Purpose:** Computes all-pairs shortest travel time, corresponding battery cost, and next-hop routing tables across all $V$ intersections.
+- **How It Works:**
+  1. Initializes `dist[i][i] = 0`, `bat[i][i] = 0`, `nextNodeIdx[i][i] = i`, and all other entries to `INF_COST` (`10¹²`).
+  2. Inserts non-blocked roads bidirectionally with `timeCost = baseTime * (traffic ? 2 : 1)` and `batCost = traffic ? llround(baseBattery * 1.5) : baseBattery`.
+  3. Runs the triple loop $k, i, j \in [0, V)$: if $\text{dist}[i][k] + \text{dist}[k][j] < \text{dist}[i][j]$, updates `dist[i][j]`, `bat[i][j]`, `nextNodeIdx[i][j]`, and `nextRoadId[i][j]`.
+- **Selection & Alternative:** Chosen over single-source Dijkstra or repeated Dijkstra ($O(V \cdot (V + E) \log V)$) because $V = 30$ is small ($30^3 = 27{,}000$ simple integer operations) and Backtracking requires arbitrary pair-to-pair `dist[u][v]` lookups in $O(1)$.
+- **Complexity:** Time $O(V^3)$, Space $O(V^2)$; query $O(1)$, path reconstruction $O(\text{hops})$.
+- **Example:** Blocking road `5-6` changes `dist[5][1]` from `6m` (`5 → 6 → 1`) to `8m` (`5 → 0 → 1`).
+
+### 6.3 0/1 Knapsack (`dpKnapsackOrders`, `backend/daa_engine.hpp:212–255`)
+- **Purpose:** Computes the maximum-reward subset of individually feasible orders fitting within Fleet Window $T$.
+- **How It Works:**
+  1. For each order $i$, computes direct cost `fw.dist[courierIdx][nodeIdx]` and `fw.bat[courierIdx][nodeIdx]`. Marks order eligible if `cost < INF_COST && cost <= deadline && cost <= T && batCost <= batteryLeft`.
+  2. Fills DP table:
+     $$dp[i][t] = \max\big(dp[i-1][t],\; dp[i-1][t - w_i] + \text{reward}_i\big) \quad (w_i \le t)$$
+  3. Reconstructs `chosenIds` from `dp[n][T]` backwards.
+- **Selection & Alternative:** Chosen over Greedy (e.g., max reward/time ratio, which fails 0/1 packing) and $O(2^n)$ brute force.
+- **Complexity:** Time $O(n \cdot T)$, Space $O(n \cdot T)$.
+- **Limitation:** Uses direct `courierIdx → nodeIdx` weights as a single-resource approximation; it does **not** guarantee a cumulatively executable multi-stop route.
+- **Example:** On the initial 10 orders (`T = 75`, `battery = 100`), selects `E, C, G, D, B, J` for `250` points.
+
+### 6.4 Backtracking with Branch-and-Bound (`backtrackTour`, `backend/daa_engine.hpp:267–325`)
+- **Purpose:** Finds the highest-reward **executable** chained multi-stop tour satisfying cumulative deadlines, Fleet Window `timeLeft`, and `batteryLeft`.
+- **How It Works:**
+  1. Pre-filters `pending` to individually feasible `candidates`.
+  2. Runs recursive DFS maintaining `elapsed`, `batUsed`, `reward`, `used[]`, and `currSeq[]`.
+  3. **Upper-Bound Pruning:** Sums `reward` plus all unused candidates still individually reachable from `currIdx` within `deadline`, `timeLeft`, and `batteryLeft`. If `upperBound <= bestReward`, prunes the branch.
+  4. **Feasibility Pruning:** Skips any transition where `elapsed + t > d.deadline`, `elapsed + t > timeLeft`, or `batUsed + b > batteryLeft`.
+  5. **State Cap:** Stops exploring once `statesExplored >= 50000` (`truncated = true`).
+- **Selection & Alternative:** Chosen over greedy nearest-neighbor/earliest-deadline heuristics (which miss higher-reward multi-stop chains) and exhaustive TSP without pruning ($O(n!)$).
+- **Complexity:** Worst-case $O(k!)$ where $k \le n$ feasible candidates, heavily pruned in practice and hard-capped at `MAX_BACKTRACK_STATES = 50000`.
+- **Example:** On the initial 10 orders, finds `A → E → H → B → F → I → J` (`285` points, `99` states explored).
+
+### 6.5 Min-Heap & Efficiency Benchmark (`MinHeap` & `includeComparison`, `backend/daa_engine.hpp:52–110, 650–700`)
+- **Purpose:** Demonstrates $O(\log n)$ priority-queue extraction (NOT Heap Sort) and compares DP $O(n \cdot T)$ against $O(2^n)$ brute force.
+- **How It Works:** Executed only when `includeComparison: true`. Slices `cmpDeliveries` to `min(n, 15)` sorted orders so DP and brute force evaluate the **exact same subset** (reporting `ordersEvaluated`, `totalPendingOrders`, `subsetTruncated`), and pushes all `deliveries` into `MinHeap` to peek `heapTop` (earliest deadline).
+- **Complexity:** `MinHeap` `peek()` $O(1)$, `push()`/`pop()` $O(\log n)$; brute-force benchmark $O(2^{\min(n, 15)} \cdot \min(n, 15))$.
+
+---
+
+## Chapter 7: Algorithm Dependencies and Execution Flow
+
+In `executeEngine()` (`backend/daa_engine.hpp:556–704`), the algorithms execute in the following exact dependency structure:
+
+```mermaid
+flowchart TD
+    In["Validated Request\n(nodes, roads, blocked, traffic, courier, timeLeft, battery, deliveries)"]
+    MS["1. Merge Sort\n(sorts deliveries -> sortedPendingIds)"]
+    FW["2. Floyd-Warshall\n(builds dist, bat, nextNode, nextRoad)"]
+    DP["3a. 0/1 Knapsack\n(uses fw + sorted deliveries)"]
+    BT["3b. Backtracking\n(uses fw + sorted deliveries)"]
+    NC["3c. Nearest Charger\n(uses fw + nodes + timeLeft + battery)"]
+    BM["4. Optional Benchmark (includeComparison)\n(DP vs Brute Force on <=15 sorted deliveries + MinHeap peek)"]
+    Out["JSON Response"]
+
+    In --> MS
+    In --> FW
+    MS --> DP
+    MS --> BT
+    FW --> DP
+    FW --> BT
+    FW --> NC
+    MS --> BM
+    FW --> BM
+    DP --> Out
+    BT --> Out
+    NC --> Out
+    BM --> Out
+```
+
+**Key Implementation Facts:**
+- **Merge Sort** and **Floyd-Warshall** are independent of each other.
+- **0/1 Knapsack** and **Backtracking** both consume `fw` and the Merge-Sorted `deliveries`, running **independently in parallel** (Backtracking does **not** take Knapsack's output as input).
+- **Nearest Charger** consumes `fw`, `nodes`, `timeLeft`, and `battery`.
+- **Benchmark** runs only when `includeComparison: true` and evaluates DP and brute force on the identical `cmpDeliveries` slice (`min(n, 15)`).
+
+---
+
+## Chapter 8: Frontend Implementation
+
+- **Entry & Tabs (`frontend/src/App.jsx`):** Manages 5 tabs (`SystemOverviewTab`, `Dispatch System`, `AlgorithmsGuideTab`, `DataStructuresTab`, `TeamInfoTab`) and rules/summary modals.
+- **API Client, Adapter & Feasibility (`frontend/src/api/optimizeClient.js`):**
+  - `buildOptimizePayload`: filters `deliveries` to `status === 'pending'` and serializes `Set`s.
+  - `fetchOptimization`: sends `POST /api/optimize` with `AbortController` `signal`, rethrows `AbortError`, and parses JSON safely.
+  - `buildFloydAdapter`: converts JSON `null`/`NaN`/`Infinity` to `Infinity` and reconstructs `getPath(startId, targetId)` locally via `nextNode`/`nextRoad` with a hop guard.
+  - `shouldReoptimizeAfterTrip`: returns `true` only on recharge, manual off-plan dispatch, or cached tour exhaustion with pending orders remaining.
+  - `evaluateSimulationFeasibility`: validates `backtracking.sequence` and `knapsackOrders` against current pending deliveries (`reachable`, `totalTime <= deadline`, `totalTime <= timeLeft`, `totalBattery <= battery`), preferring fully feasible orders over time-feasible-only orders, filtering out stale/infeasible candidates, and computing `shouldCharge` only when `hasTimeFeasibleOrder` is true and a charger is reachable.
+  - `deriveSimulationState` (`SIMULATION_STATES`): derives the 7 lifecycle states (`Ready`, `Running`, `Pausing`, `Paused`, `Completed`, `No Feasible Deliveries`, `Error`) using explicit `hasStarted` and `isPausing` flags with deterministic precedence (`Error` > `Pausing` > `Completed` > `No Feasible Deliveries` > `Running` > `Paused` > `Ready`), returning `{ status, primaryAction, primaryLabel, canStart, canPause, canResume, canManualDispatch, canReset }`.
+- **Simulation, Lifecycle Controls & Termination (`App.jsx`):**
+  - **Shared Simulation Controls Bar (`.sim-controls-bar`):** Renders a single responsive control bar with the lifecycle status badge and **Start Simulation**, **Pause** (`Pausing…` while an active leg finishes), **Resume**, and **Reset** (duplicate HUD `Auto-Dispatch`/`Reset` buttons were removed from Mobile and Desktop HUDs).
+  - `requestAnimationFrame` animates `courierPos` and `courierAngle` smoothly along `activeRoute.path`, guarded by `dispatchEpochRef`. **Pause** clears `autoSim` and sets `isPausing` without incrementing `dispatchEpochRef`, allowing the active leg to finish cleanly before transitioning to `Paused`. **Reset** increments `dispatchEpochRef`, cancels `animFrameRef`, clears `hasStarted`/`isPausing`, restores initial depot state, and calls `triggerReoptimize()`.
+  - **Route Preview vs. Manual vs. Automatic Dispatch:** **Follow Best Combined Route** / **Recharge First** (`setTargetNodeId`) only preview the next recommended leg on the map; **Dispatch Courier** (`dispatchToRoute`, gated by `simLifecycle.canManualDispatch`) executes a manual single-leg trip (remaining `Paused` rather than `Pausing` when triggered while paused, with `Resume` waiting for fresh `optState.status === 'ready'`); **Start Simulation** / **Resume** (`autoSim`) step through feasible routes/charging until `Completed` or `No Feasible Deliveries` without redundant `/api/optimize` calls.
+  - **Tab-Switch Safety:** Leaving the `Dispatch System` tab (`activeTab !== 'system'`) pauses `autoSim` (setting `isPausing` if a leg is moving so it finishes safely) and does not auto-resume upon returning.
+  - `canReachCharger` is gated by `feasibility.hasTimeFeasibleOrder` so unreachable or deadline-expired queues terminate cleanly (`isStranded` / `isGameOver`) instead of looping on a charger.
+  - `optTrigger` + `latestSnapshotRef` + `requestSeqRef` control when backend optimization runs, preventing API calls during animations, tab switches, node selections, or cached automatic dispatch steps.
+  - Displays `Optimizing` / `Ready` / `Failed` status pill, disables Start/Resume/Manual Dispatch when `optState.status !== 'ready'`, and provides **Retry Optimization** on backend failure.
+- **Static Assets & Map Visualization (`frontend/public/favicon.svg`, `frontend/index.html`, `frontend/src/components/CityMap.jsx`):** Custom `32×32` Mini City Map SVG favicon linked in `index.html`; `CityMap.jsx` renders the memoized `StaticCityBackdrop`, interactive roads (`Block Road`, `Traffic 2×`), nodes, delivery/expiring/delivering pins, and wheel/pointer zoom (`100%`–`260%`) & pan.
+
+---
+
+## Chapter 9: Backend and C++ Integration
+
+- **Express App (`backend/app.js`, `backend/server.js`):**
+  - `cors({ origin: process.env.CORS_ORIGIN || '*' })` and `express.json({ limit: 2 MiB })`.
+  - `GET /api/health`: checks `isEngineAvailable` (`statSync().isFile()` + `accessSync(F_OK | X_OK)`) and returns `200` or `503`.
+  - `POST /api/optimize`: checks object body and required fields (`nodes`, `roads`, `courierNodeId`, `timeLeft`, `battery`, `deliveries`), then invokes `runCppEngine()`.
+- **Subprocess Runner (`backend/engineRunner.js`):**
+  - Spawns `daa_engine(.exe)` with `[]` arguments (`windowsHide: true`, no shell).
+  - Enforces `2 MiB` input cap, `16 MiB` stdout cap, `64 KiB` stderr cap, and `5000 ms` timeout (`SIGKILL`), guarded by a `settled` flag.
+- **C++ Input Validation & Bounds (`backend/daa_engine.cpp`, `backend/daa_engine.hpp`):**
+  - Bounded chunked `stdin` read (`MAX_STDIN_BYTES = 2 MiB`).
+  - `MAX_NODES = 200`, `MAX_ROADS = 2000`, `MAX_DELIVERIES = 200`, `MAX_TIME_LEFT = 10000`, `MAX_EDGE_WEIGHT = 1000000`, `MAX_DELIVERY_VALUE = 1000000000`, `battery ∈ [0, 100]`.
+- **Vite Dev Proxy (`frontend/vite.config.js`):** Uses `loadEnv(mode, process.cwd(), '')` to proxy `/api` → `VITE_API_PROXY_TARGET || 'http://localhost:3001'`.
+
+---
+
+## Chapter 10: Testing and Verification
+
+| Suite | Command | Verified Count | What It Verifies | What It Does Not Verify |
+| :--- | :--- | :--- | :--- | :--- |
+| **Frontend Unit & Contract** | `npm --prefix frontend test` | **22 passed, 0 failed** (`19` unit + `3` integration/contract) | `buildOptimizePayload`, `buildFloydAdapter` (14 edge cases), `fetchOptimization` errors/abort, `vite.config.js` `.env`, `shouldReoptimizeAfterTrip`, `evaluateSimulationFeasibility`, `deriveSimulationState` (all 7 states, precedence, manual-while-paused, settling, reset, error), real Express + C++ contract | React DOM rendering / user clicks |
+| **Backend API** | `npm --prefix backend test` | **11 passed, 0 failed** | `/api/health`, `/api/optimize` 30-node baseline, malformed JSON, missing fields, exact `2 MiB` boundary, C++ `400` errors, missing/directory binary (`503`), timeout child kill (`504`), bad stdout (`502`), concurrent `Promise.all` isolation | Cloud deployment networking |
+| **C++ Regression** | `test_daa_engine_static.exe` / `/tmp/test_daa_engine` | **21 passed, 0 failed** (Windows & Linux WSL) | 30-node baseline, 56-road paths, empty queue, `timeLeft = 0`, low battery, cumulative battery/deadlines, `>7` orders, `50,000`-state truncation, blocked/traffic/unreachable, invalid IDs/numbers/overflow, `200`/`2000`/`200` bounds, fair `17`-order benchmark, charger feasibility | `stdin > 2 MiB` (tested separately via CLI) |
+| **Production Build** | `npm --prefix frontend run build` | Passed (`1638` modules) | Vite bundling of React + `shared/cityGraph.json` | Runtime behavior |
+| **Live Browser (Step 2C)** | Vite (`:5174`) + Express (`:3001`) | **9/9 scenarios PASS** (`0` console errors, all active `/api/optimize` `200 OK`) | Initial `Ready` state, Start → `Running`, Pause during movement (active leg finishes → `Paused`), Resume, manual dispatch while paused, Reset during movement, Tab-switch auto-pause, `Completed` & `No Feasible Deliveries` terminal states, Desktop (`1440×900`) & Mobile (`390×844`) responsive bar without duplicate HUD controls | Transient `<1s` mid-flight `Pausing…` / disabled states settled before post-click snapshot |
+
+---
+
+## Chapter 11: Complexity and Performance Analysis
+
+| Component | Time Complexity | Space Complexity | Practical Notes |
+| :--- | :--- | :--- | :--- |
+| **Merge Sort** | $O(n \log n)$ | $O(n)$ | Negligible for $n \le 200$. |
+| **Floyd-Warshall** | $O(V^3)$ | $O(V^2)$ | For $V = 30$: $27{,}000$ iterations; bounded at $V \le 200$ ($8 \times 10^6$ ops). |
+| **0/1 Knapsack** | $O(n \cdot T)$ | $O(n \cdot T)$ | For $n = 10, T = 75$: $750$ cells; bounded at $n \le 200, T \le 10{,}000$ ($\le 16\text{ MB}$). |
+| **Backtracking** | $O(k!)$ worst-case (pruned) | $O(k)$ recursion depth | $99$ states on initial 10 orders; hard-capped at `50,000` states. |
+| **Brute-Force Benchmark** | $O(2^m \cdot m)$, $m = \min(n, 15)$ | $O(m)$ | Runs only when `Compare` is open (`includeComparison: true`). |
+| **IPC & Process Spawn** | Per-request `spawn` | `2 MiB` in / `16 MiB` out | Subprocess spawn adds ~`50–120 ms` per `/api/optimize` call on Windows; minimized by caching multi-stop tours during automatic simulation (`Start Simulation` / `Resume`). |
+
+---
+
+## Chapter 12: Limitations and Future Scope
+
+### Genuine Current Limitations
+1. **No Persistence:** All state lives in React memory; refreshing resets the simulation.
+2. **Per-Request Process Spawn:** Express spawns a new C++ process per `/api/optimize` call instead of reusing a persistent worker.
+3. **Knapsack Approximation:** `dpKnapsackOrders` uses direct `courierNodeId → nodeId` weights; `backtrackTour` handles exact chained feasibility (up to `50,000` states).
+4. **Legacy Root Scripts & Static UI Text:** Root `package.json` (`"cpp"` script) and `start.bat` reflect the older standalone C++ demo; `DataStructuresTab.jsx` and `AlgorithmsGuideTab.jsx` still reference `pathfinding.js`, `daaAlgorithms.js`, `51 Roads`, or `20×20` in static explanatory text.
+5. **SVG Accessibility:** `<svg role="img">` in `CityMap.jsx` does not expose individual road/node `<g>` elements to keyboard navigation or accessibility-tree click tools.
+
+### Future Scope (Not Currently Implemented)
+- Multi-courier dispatch, persistent database storage (PostgreSQL/SQLite), user authentication, persistent C++ worker pool, and separate production hosting of the Express + C++ backend (e.g., Docker on Render/Railway) paired with Vercel via `VITE_API_BASE_URL`.
+
+---
+
+## Chapter 13: Conclusion
+
+Clockwork Courier demonstrates how classical DAA techniques (**Merge Sort**, **Floyd-Warshall**, **0/1 Knapsack DP**, **Branch-and-Bound Backtracking**, and **Min-Heap**) work together in a constrained smart-city EV dispatch simulator. Separating the **React + Vite** visualization layer from the **Express + C++17** computation backend preserves responsive UI interactions while keeping all algorithmic logic in a single, strongly typed, resource-bounded C++ engine backed by a canonical `shared/cityGraph.json` data source.
